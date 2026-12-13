@@ -13,6 +13,7 @@ import { unlockAudio, playSound, playWhistle, soundEnabled, setSoundEnabled, mus
 import { isOnline, onlinePlayers, isAbandoned, canSkipAbsentDrawer } from './room-management.mjs';
 import { turnStart, countdownRemaining, resultReady, correctEntries, nextSlot, extendSchedule, nextOnlineScheduleIndex } from './rounds.mjs';
 import { END_SCENE_MS, ANSWER_SCENE_MS, RESULT_SCENE_MS, SCORE_SCENE_MS, SCORE_BONUS_MS, SCORE_MOVE_MS, SCORE_SETTLED_MS, GO_SCENE_MS, resultScene, finalSceneVisible, scoreStage, animatedScore } from './presentation.mjs';
+import { fetchLapDetails, renderLapGallery } from './gallery.mjs';
 
 const $ = id => document.getElementById(id);
 let penSize=5, eraserSize=24, eraserSelected=false;
@@ -23,6 +24,7 @@ let countdownKey='', countdownValue=0, revealKey='', revealRetryAt=0, soundAnswe
 let chatTurnKey='', chatMessages={}, chatRevealedWords={}, chatWordPending={}, chatSending=false, chatGuardKey='', chatGuardPending=null, chatGuardRetryAt=0, pendingChats={}, claimsInitialized=false, leavingRoom='';
 let passAdvancePending='', passRetryAt=0, lastRenderedPhase='', subscribedGameId='', scoreboardKey='', hintNoticeKey='', hintNoticeTimer=null;
 let presentationKey='', endSceneKey='', answerSceneKey='', finalSceneKey='', correctNoticeTimer=null, soundFinalKey='';
+let galleryCanvas=null, galleryBlob=null, galleryBuilding=false, galleryData=null, galleryContext=null, galleryRequest=0;
 let scoreboardAnimation=null, scoreboardFrame=null, answerSlotKey='';
 const PUBLIC_ROOMS={'OPEN01':'わいわい部屋','OPEN02':'のんびり部屋','OPEN03':'おえかき部屋'};
 const CPU_IDS=['cpu-1','cpu-2','cpu-3'];
@@ -134,7 +136,7 @@ async function call(name,data){
       const started=await transaction(`rooms/${data.code}`,current=>{
         if(!current||current.host!==user.uid||current.phase!=='starting'||current.gameId!==gameId)return;
         Object.values(current.players||{}).forEach(player=>{player.score=0;});
-        return {...current,matchId,hasPlayed:true,extraRounds:0,turnIds:null,scheduleIndex:0,nextTurnIndex:8*rounds,phase:'playing',rounds,timeLimit,hintSeconds,maxCorrect:requestedMax===0?order.length-1:Math.min(requestedMax,order.length-1),...scoring,scoreMode:'thirds',correctSetting:requestedMax,turnStartedAt:serverTimestamp(),order,schedule,turn:0,drawer:order[0],lengths:answers.map(answer=>Array.from(answer).length)};
+        return {...current,matchId,hasPlayed:true,extraRounds:0,turnIds:null,roundStartIndex:0,roundStartTurn:0,scheduleIndex:0,nextTurnIndex:8*rounds,phase:'playing',rounds,timeLimit,hintSeconds,maxCorrect:requestedMax===0?order.length-1:Math.min(requestedMax,order.length-1),...scoring,scoreMode:'thirds',correctSetting:requestedMax,turnStartedAt:serverTimestamp(),order,schedule,turn:0,drawer:order[0],lengths:answers.map(answer=>Array.from(answer).length)};
       });
       if(!started.committed)throw Error('ゲームを開始できませんでした。');
     }catch(e){await transaction(`rooms/${data.code}`,current=>{if(current?.phase==='starting'&&current.host===user.uid){current.phase='lobby';return current;}});throw e;}
@@ -221,7 +223,7 @@ async function call(name,data){
         const schedule=[...current.schedule,...order],first=current.schedule.length,next=nextOnlineScheduleIndex(current,schedule,first),ids={...(current.turnIds||{})};
         current.lengths=Array.isArray(current.lengths)?current.lengths:Object.assign([],current.lengths);
         for(let i=0;i<8;i++){ids[first+i]=base+i;current.lengths[base+i]=Array.from(words[i]).length;}
-        current.order=order;current.schedule=schedule;current.turnIds=ids;current.extraRounds=(current.extraRounds||0)+1;
+        current.order=order;current.schedule=schedule;current.turnIds=ids;current.extraRounds=(current.extraRounds||0)+1;current.roundStartIndex=first;current.roundStartTurn=base;
         current.scheduleIndex=next;current.turn=ids[next]??next;current.drawer=schedule[next];current.nextTurnIndex=base+8;
         current.maxCorrect=Math.min(current.correctSetting||7,onlinePlayers(current).length-1,7);
         current.phase='playing';current.turnStartedAt=serverTimestamp();delete current.startOrigin;delete current.extraToken;
@@ -246,8 +248,17 @@ async function call(name,data){
     const turn=room.turn,gameId=room.gameId,matchId=room.matchId, claim=claims[turn],skipped=claim?.ended?.reason==='skip'; if(!claim?.ended||!Number.isFinite(claim.ended.at)||(!skipped&&(!resultReady(claim,Date.now()+serverOffset)||Date.now()+serverOffset<claim.ended.at+RESULT_SCENE_MS||timeoutWordKey!==`${code}:${room.gameId}:${room.matchId}:${turn}`||!timeoutWord)))throw Error('結果発表を待ってね。');
     const result=await transaction(`rooms/${data.code}`,current=>{
       if(!current||current.host!==user.uid||current.phase!=='playing'||current.gameId!==gameId||current.matchId!==matchId||current.turn!==turn)return;
+      const previousLength=Array.isArray(current.schedule)?current.schedule.length:0;
       const schedule=extendSchedule(current.schedule,current.players,1);
       current.schedule=schedule;
+      if(schedule.length>previousLength){
+        const ids={...(current.turnIds||{})};
+        for(let i=previousLength;i<schedule.length;i++){
+          const offset=i-(Number.isInteger(current.roundStartIndex)?current.roundStartIndex:0);
+          ids[i]=Number.isInteger(current.roundStartTurn)&&offset>=0&&offset<8?current.roundStartTurn+offset:i;
+        }
+        current.turnIds=ids;
+      }
       const next=nextOnlineScheduleIndex(current,schedule,(current.scheduleIndex??turn)+1);if(onlinePlayers(current).length<2){current.phase='finished';current.finishedAt=serverTimestamp();}
       else if(next<0){current.phase='roundEnd';}
       else {
@@ -337,7 +348,7 @@ function enterRoom(roomCode){
   if(timerHandle)clearInterval(timerHandle);timerHandle=setInterval(()=>{updateTimer();maybeTransferHost();maybeSkipAbsentDrawer();maybePruneLobby();maybeAdvancePass();maybeAdvanceResult();maybeContinueRound();maybePrimeChatGuard();maybeRunSoloBots();},250);
   window.scrollTo(0,0);
 }
-function goHome(){document.body.classList.remove('screen-lobby','screen-game','is-typing','is-drawing-turn');setMusicScene('room');closeChat();const gm=$('gm-dialog');if(gm.open){if(typeof gm.close==='function')gm.close();else gm.removeAttribute('open');}const settings=$('settings-dialog');if(settings.open){if(typeof settings.close==='function')settings.close();else settings.removeAttribute('open');}if(presenceSession)void stopPresence().catch(e=>console.error(e));if(unsubscribe)unsubscribe();if(unsubscribeDrawing)unsubscribeDrawing();if(unsubscribeClaims)unsubscribeClaims();if(unsubscribeChat)unsubscribeChat();unsubscribe=null;unsubscribeClaims=null;unsubscribeChat=null;unsubscribeDrawing=null;if(timerHandle)clearInterval(timerHandle);timerHandle=null;roundPending='';roundRetryAt=0;advancePending='';advanceRetryAt=0;timeoutPending='';timeoutWord='';timeoutWordKey='';countdownKey='';countdownValue=0;revealKey='';revealRetryAt=0;show('countdown',false);show('round-end',false);show('answer-scene',false);show('final-scene',false);show('correct-notice',false);clearTimeout(correctNoticeTimer);show('scoreboard',false);stopScoreboardAnimation();scoreboardKey='';presentationKey='';endSceneKey='';answerSceneKey='';finalSceneKey='';soundFinalKey='';answerSlotKey='';clearTimeout(hintNoticeTimer);hintNoticeKey='';show('hint-notice',false);hintKey='';hintValue=null;hintPending='';hintRetryAt=0;soundTurnKey='';soundResultKey='';soundHadRoomState=false;soundAnswerKey='';soundAnswerCount=0;claims={};claimsInitialized=false;chatTurnKey='';$('chat-input').value='';chatSending=false;chatMessages={};chatRevealedWords={};chatWordPending={};chatGuardKey='';chatGuardPending=null;chatGuardRetryAt=0;pendingChats={};passAdvancePending='';passRetryAt=0;lastRenderedPhase='';subscribedGameId='';strokes=[];drawing=false;clearInterval(strokeTimer);points=[];activeTurn=undefined;wordKey=undefined;drawerWord='';room=null;code=null;if(soloMode){soloMode=false;user=savedUser;db=savedDb;savedUser=null;savedDb=null;if(aiAbort)aiAbort.abort();aiAbort=null;aiDraw=null;soloAI=null;botTurnKey='';botWord='';botPlan=[];botLoading=false;botWriting=false;serverOffset=0;}delete $('chat-messages').dataset.loaded;renderChat(null);setAiStatus('');show('room',false);show('home',true);}
+function goHome(){document.body.classList.remove('screen-lobby','screen-game','is-typing','is-drawing-turn');setMusicScene('room');closeChat();const gm=$('gm-dialog');if(gm.open){if(typeof gm.close==='function')gm.close();else gm.removeAttribute('open');}const settings=$('settings-dialog');if(settings.open){if(typeof settings.close==='function')settings.close();else settings.removeAttribute('open');}const galleryDialog=$('gallery-dialog');if(galleryDialog.open){if(typeof galleryDialog.close==='function')galleryDialog.close();else galleryDialog.removeAttribute('open');}if(presenceSession)void stopPresence().catch(e=>console.error(e));if(unsubscribe)unsubscribe();if(unsubscribeDrawing)unsubscribeDrawing();if(unsubscribeClaims)unsubscribeClaims();if(unsubscribeChat)unsubscribeChat();unsubscribe=null;unsubscribeClaims=null;unsubscribeChat=null;unsubscribeDrawing=null;if(timerHandle)clearInterval(timerHandle);timerHandle=null;roundPending='';roundRetryAt=0;advancePending='';advanceRetryAt=0;timeoutPending='';timeoutWord='';timeoutWordKey='';countdownKey='';countdownValue=0;revealKey='';revealRetryAt=0;show('countdown',false);show('round-end',false);show('answer-scene',false);show('final-scene',false);show('correct-notice',false);clearTimeout(correctNoticeTimer);show('scoreboard',false);stopScoreboardAnimation();scoreboardKey='';presentationKey='';endSceneKey='';answerSceneKey='';finalSceneKey='';soundFinalKey='';answerSlotKey='';clearTimeout(hintNoticeTimer);hintNoticeKey='';show('hint-notice',false);hintKey='';hintValue=null;hintPending='';hintRetryAt=0;soundTurnKey='';soundResultKey='';soundHadRoomState=false;soundAnswerKey='';soundAnswerCount=0;claims={};claimsInitialized=false;chatTurnKey='';$('chat-input').value='';chatSending=false;chatMessages={};chatRevealedWords={};chatWordPending={};chatGuardKey='';chatGuardPending=null;chatGuardRetryAt=0;pendingChats={};passAdvancePending='';passRetryAt=0;lastRenderedPhase='';subscribedGameId='';strokes=[];drawing=false;clearInterval(strokeTimer);points=[];activeTurn=undefined;wordKey=undefined;drawerWord='';room=null;code=null;galleryCanvas=null;galleryBlob=null;galleryBuilding=false;galleryData=null;galleryContext=null;galleryRequest++;if(soloMode){soloMode=false;user=savedUser;db=savedDb;savedUser=null;savedDb=null;if(aiAbort)aiAbort.abort();aiAbort=null;aiDraw=null;soloAI=null;botTurnKey='';botWord='';botPlan=[];botLoading=false;botWriting=false;serverOffset=0;}delete $('chat-messages').dataset.loaded;renderChat(null);setAiStatus('');show('room',false);show('home',true);}
 function refreshSoundButton(){const on=soundEnabled(),button=$('sound-toggle');button.setAttribute('aria-pressed',String(on));button.setAttribute('aria-label',on?'効果音をオフにする':'効果音をオンにする');button.querySelector('span').textContent=on?'効果音 ON':'効果音 OFF';}
 $('sound-toggle').onclick=()=>{setSoundEnabled(!soundEnabled());refreshSoundButton();if(soundEnabled())playSound('turn');};
 document.addEventListener('pointerdown',unlockAudio,{passive:true});document.addEventListener('keydown',unlockAudio);
@@ -436,6 +447,88 @@ $('round-continue').onclick=()=>action($('round-continue'),async()=>{
 $('round-finish').onclick=()=>action($('round-finish'),async()=>{await call('finishMatch',{code});});
 $('force-end').onclick=()=>action($('force-end'),async()=>{if(!confirm('試合を強制終了して設定に戻りますか？ 進行中のお題は破棄されますが、確定済みの得点と参加者は残ります。'))return;await call('forceEnd',{code});closeGm();});
 $('pass-topic').onclick=()=>action($('pass-topic'),async()=>{await call('passTopic',{code});});
+
+// Build the just-ended lap's illustration collection and let the player copy it
+// to the clipboard or save it as a PNG. Works for every room member, online or
+// solo, once a lap (or the whole match) has finished. The raw per-turn data is
+// fetched once and re-rendered locally whenever an option toggles, so each
+// variation can be produced without re-reading Firebase.
+function currentGalleryOptions(){
+  return {
+    drawingMode: document.querySelector('input[name="gmode"]:checked')?.value || 'final',
+    columns: $('g-columns').value==='auto'?null:Number($('g-columns').value),
+    showFirstCorrect: $('g-first').checked,
+    showCorrectPlayers: $('g-correct').checked,
+    showAnswer: $('g-answer').checked,
+    showResult: $('g-result').checked,
+  };
+}
+function renderGalleryWithOptions(){
+  if(!galleryData||!galleryContext)return;
+  const {room,code}=galleryContext;
+  const result=renderLapGallery(galleryData,room,code,currentGalleryOptions());
+  if(!result){setText('gallery-status','この周の絵が見つかりませんでした。');return;}
+  galleryCanvas=result.canvas;galleryBlob=null;
+  const canvas=result.canvas,copyButton=$('gallery-copy');copyButton.disabled=true;
+  const holder=$('gallery-image');holder.replaceChildren(canvas);
+  // Pre-encode the PNG so clipboard.write starts synchronously from its click.
+  try{canvas.toBlob(blob=>{if(galleryCanvas===canvas){galleryBlob=blob;copyButton.disabled=!blob;}},'image/png');}catch{}
+  const maxW=Math.min(window.innerWidth-64,900);
+  if(result.canvas.width>maxW){result.canvas.style.width=maxW+'px';result.canvas.style.height='auto';}
+  else{result.canvas.style.width='';result.canvas.style.height='';}
+  show('gallery-image',true);show('gallery-actions',true);setText('gallery-status','');
+}
+async function openGallery(){
+  if(!room||galleryBuilding)return;
+  if(!['roundEnd','starting','finished'].includes(room.phase))return;
+  const request=++galleryRequest,roomSnapshot=room,roomCode=code,database=db,claimSnapshot=claims;
+  const dialog=$('gallery-dialog');
+  if(typeof dialog.showModal==='function')dialog.showModal();else dialog.setAttribute('open','');
+  setText('gallery-status','えんそうちゅう…');show('gallery-image',false);show('gallery-actions',false);
+  galleryBuilding=true;
+  try{
+    const detail=await fetchLapDetails({room:roomSnapshot,code:roomCode,db:database,claims:claimSnapshot,serverOffset});
+    if(request!==galleryRequest)return;
+    galleryData=detail;galleryContext={room:roomSnapshot,code:roomCode};
+    if(!galleryData||!galleryData.length){setText('gallery-status','この周の絵が見つかりませんでした。');return;}
+    renderGalleryWithOptions();
+  }catch(e){if(request===galleryRequest){console.error(e);setText('gallery-status','画像の作成に失敗しました。');}}
+  finally{if(request===galleryRequest)galleryBuilding=false;}
+}
+async function copyGallery(){
+  if(!galleryCanvas)return;
+  if(!galleryBlob){toast('画像を準備中です。少し待ってから試してね。');return;}
+  try{
+    if(typeof ClipboardItem!=='undefined'&&navigator.clipboard?.write){
+      await navigator.clipboard.write([new ClipboardItem({'image/png':galleryBlob})]);
+      toast('画像をコピーしました！');return;
+    }
+    throw Error('no-clipboard');
+  }catch(e){toast('コピーできませんでした。保存して使ってね。');}
+}
+function saveGallery(){
+  if(!galleryCanvas)return;
+  galleryCanvas.toBlob(blob=>{
+    if(!blob)return;
+    const url=URL.createObjectURL(blob);
+    const lap=(galleryContext?.room?.extraRounds||0)+1;
+    const a=document.createElement('a');a.href=url;a.download=`oekaki-${code}-第${lap}周.png`;
+    document.body.appendChild(a);a.click();a.remove();
+    setTimeout(()=>URL.revokeObjectURL(url),1000);
+  },'image/png');
+}
+$('round-gallery').onclick=()=>void openGallery();
+$('final-gallery').onclick=()=>void openGallery();
+$('gallery-close').onclick=()=>{const d=$('gallery-dialog');if(typeof d.close==='function')d.close();else d.removeAttribute('open');};
+$('gallery-dialog').addEventListener('click',e=>{if(e.target===$('gallery-dialog'))$('gallery-dialog').close?.();});
+$('gallery-copy').onclick=()=>void copyGallery();
+$('gallery-save').onclick=()=>saveGallery();
+for(const el of document.querySelectorAll('input[name="gmode"]'))el.addEventListener('change',renderGalleryWithOptions);
+$('g-columns').addEventListener('change',renderGalleryWithOptions);
+$('g-first').addEventListener('change',renderGalleryWithOptions);
+$('g-correct').addEventListener('change',renderGalleryWithOptions);
+$('g-answer').addEventListener('change',renderGalleryWithOptions);
+$('g-result').addEventListener('change',renderGalleryWithOptions);
 
 // Correct guesses are stored as a marker, never as the secret itself. The
 // answer is retrieved only after the server-timed reveal, even after rejoining.
@@ -647,7 +740,7 @@ function render(){
  if(lobby){show('scoreboard',false);show('correct-notice',false);clearTimeout(correctNoticeTimer);stopScoreboardAnimation();scoreboardKey='';return;}
   $('turn-label').textContent=finished?'GAME COMPLETE':`${(room.extraRounds||0)+1}周目`; $('turn-label').dataset.compact=finished?'終了':`${(room.extraRounds||0)+1}周目`;
  $('turn-badge').textContent=finished?'🏆':drawer?'🎨':'💡';
- show('answer-slots',!finished&&!between);show('round-choice',between);show('round-choice-actions',between&&host&&room.phase==='roundEnd');show('round-choice-wait',between&&(!host||room.phase==='starting'));$('round-choice-wait').textContent=room.phase==='starting'?'次の周を準備しています…':'GMが次の進行を選んでいます…';show('final-controls',finished);show('final-host-actions',finished&&host);show('final-wait',finished&&!host);
+ show('answer-slots',!finished&&!between);show('round-choice',between);show('round-choice-actions',between&&host&&room.phase==='roundEnd');show('round-choice-wait',between&&(!host||room.phase==='starting'));$('round-choice-wait').textContent=room.phase==='starting'?'次の周を準備しています…':'GMが次の進行を選んでいます…';show('round-gallery',room.phase==='roundEnd');show('final-controls',finished);show('final-gallery',finished);show('final-host-actions',finished&&host);show('final-wait',finished&&!host);
  show('tools',playing&&drawer);show('gm-open',host&&!lobby&&!between);show('whistle',playing&&host);$('pass-topic').disabled=!playing||!drawer||entries.length>0||turnExpired()||!drawerWord;show('result',!playing&&!skipped&&!between);show('next',false);
  renderAnswerSlots(sceneKey,entries.length,room.maxCorrect||0);
  const viewing=playing&&!drawer,answered=entries.some(entry=>entry.uid===user.uid),guide=finished||(ended&&!skipped)||viewing;
@@ -905,7 +998,7 @@ function maybeRunSoloBots(){
   const drawing=soloAI?aiDraw?.drawing:soloDrawings[botWord];
   if(drawing&&!botWriting&&botDrawn<drawing.length){
    const step=Math.min(600,Math.max(180,(room.timeLimit||40)*650/drawing.length));
-   if(elapsed>=botDrawn*step){const stroke=drawing[botDrawn++];botWriting=true;const target=ref(db,`drawings/${roomCode}/${gameId}/${turn}`);set(push(target),{color:stroke.color,width:stroke.width,points:JSON.stringify(stroke.points)}).catch(console.error).finally(()=>{if(botTurnKey===key)botWriting=false;});}
+   if(elapsed>=botDrawn*step){const stroke=drawing[botDrawn++];botWriting=true;const target=ref(db,`drawings/${roomCode}/${gameId}/${turn}`);set(push(target),{color:stroke.color,width:stroke.width,points:JSON.stringify(stroke.points),t:serverTimestamp()}).catch(console.error).finally(()=>{if(botTurnKey===key)botWriting=false;});}
   }
  }
  for(const bot of botPlan){
@@ -970,7 +1063,9 @@ function sendDrawingEvent(event){
  const roomCode=code,gameId=room.gameId,turn=room.turn;pendingDraws++;updateDrawingControls();
  // Allocate and send immediately rather than waiting for each server ACK.
  // Firebase preserves write order; undo/clear are disabled until all ACKs arrive.
- const task=set(push(ref(db,`drawings/${roomCode}/${gameId}/${turn}`)),event);
+ // The server timestamp `t` lets the illustration collection rebuild the drawing
+ // as it looked at the moment of the first correct answer.
+ const task=set(push(ref(db,`drawings/${roomCode}/${gameId}/${turn}`)),{...event,t:serverTimestamp()});
  task.catch(e=>toast(friendly(e))).finally(()=>{pendingDraws--;updateDrawingControls();});return task;
 }
 function pos(e){return pointerToLogical(e.clientX,e.clientY,canvas.getBoundingClientRect());}
