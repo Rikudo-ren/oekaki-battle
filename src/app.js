@@ -19,7 +19,7 @@ const $ = id => document.getElementById(id);
 let penSize=5, eraserSize=24, eraserSelected=false;
 let drawingKeys=[], strokeId='', strokeColor='', strokeWidth=0, strokeTimer=null, strokeDirty=false, advancePending='', advanceRetryAt=0, roundPending='', roundRetryAt=0;
 let app, auth, db, user, code, room, claims={}, unsubscribe, unsubscribeClaims, unsubscribeDrawing, unsubscribeChat, activeTurn, wordKey, drawerWord='', color='#393632', drawing=false, points=[], strokes=[], pendingDraws=0, serverOffset=0, timeoutPending='', timeoutWord='', timeoutWordKey='', timerHandle=null, hintKey='', hintValue=null, hintPending='', hintRetryAt=0, soundTurnKey='', soundResultKey='', soundHadRoomState=false;
-let presenceSession=null, hostElectionPending=false, hostElectionRetryAt=0, skipPending='', skipRetryAt=0, prunePending=false, pruneRetryAt=0;
+let presenceSession=null, hostElectionPending=false, hostElectionRetryAt=0, skipPending='', skipRetryAt=0, prunePending=false, pruneRetryAt=0, publicEmptyTimer=null, publicCleanupPending=false;
 let countdownKey='', countdownValue=0, revealKey='', revealRetryAt=0, soundAnswerKey='', soundAnswerCount=0;
 let chatTurnKey='', chatMessages={}, chatRevealedWords={}, chatWordPending={}, chatSending=false, chatGuardKey='', chatGuardPending=null, chatGuardRetryAt=0, pendingChats={}, claimsInitialized=false, leavingRoom='';
 let passAdvancePending='', passRetryAt=0, lastRenderedPhase='', subscribedGameId='', scoreboardKey='', hintNoticeKey='', hintNoticeTimer=null;
@@ -285,10 +285,13 @@ async function cleanupRoom(roomCode,gameId){
 async function cleanupAbandoned(roomCode){
   const snapshot=(await get(ref(db,`rooms/${roomCode}`))).val();
   if(!snapshot){forgetRoom(roomCode);return;}
-  if(!isAbandoned(snapshot,Date.now()+serverOffset))return;
+  const publicRoom=!!PUBLIC_ROOMS[roomCode];
+  const emptyPublic=publicRoom&&!Object.keys(snapshot.online||{}).length;
+  if(!emptyPublic&&!isAbandoned(snapshot,Date.now()+serverOffset))return;
   const result=await transaction(`rooms/${roomCode}`,current=>{
     const now=Date.now()+serverOffset;
-    if(!isAbandoned(current,now))return;
+    const emptyPublic=!!PUBLIC_ROOMS[roomCode]&&!Object.keys(current?.online||{}).length;
+    if(!emptyPublic&&!isAbandoned(current,now))return;
     if(current.phase==='closing'&&current.cleanupBy!==user.uid&&(!Number.isFinite(current.closingAt)||now<current.closingAt+30000))return;
     current.phase='closing';current.cleanupBy=user.uid;current.closingAt=serverTimestamp();return current;
   });
@@ -341,7 +344,7 @@ function enterRoom(roomCode){
   $('time-limit').value=soloMode&&soloAI?'60':'30';
   code=roomCode; startPresence(roomCode);show('home',false);show('room',true);$('room-code').textContent=soloMode?(soloAI?'AI対戦':'CPU対戦'):(PUBLIC_ROOMS[code]||code);$('room-code-kicker').textContent=soloMode?'SOLO MODE':PUBLIC_ROOMS[code]?'PUBLIC ROOM':'ROOM CODE';$('room-code-icon').textContent=soloMode?'🤖':PUBLIC_ROOMS[code]?'🌐':'💌';show('copy',!soloMode&&!PUBLIC_ROOMS[code]);$('room-code-title').textContent=soloMode?(soloAI?'ひとりでAI対戦':'ひとりでCPU対戦'):PUBLIC_ROOMS[code]?'だれでも入れる公開部屋':'部屋の合言葉';$('room-code-description').textContent=soloMode?(soloAI?'AIと交互に描いて当てよう！':'CPUと交互に描いて当てよう！'):PUBLIC_ROOMS[code]?'誰でも途中から参加できます':'この合言葉を友だちに教えてね';
   if(unsubscribe) unsubscribe();
-  unsubscribe=onValue(ref(db,`rooms/${code}`), snap=>{room=snap.val();if(!room){if(leavingRoom===roomCode)return;toast('部屋が終了しました。');goHome();return;}if(room.phase==='closing'){if(leavingRoom===roomCode)return;toast('GMが退出したため、部屋が終了しました。');goHome();return;}maybeTransferHost();if(subscribedGameId!==room.gameId){
+  unsubscribe=onValue(ref(db,`rooms/${code}`), snap=>{room=snap.val();if(PUBLIC_ROOMS[code]){if(!room||Object.keys(room.online||{}).length){clearTimeout(publicEmptyTimer);publicEmptyTimer=null;publicCleanupPending=false;}else if(!publicEmptyTimer&&!publicCleanupPending){publicEmptyTimer=setTimeout(()=>{publicEmptyTimer=null;if(code!==roomCode||!room||Object.keys(room.online||{}).length)return;publicCleanupPending=true;void cleanupAbandoned(roomCode).catch(e=>console.error('空き公開部屋の片付けに失敗しました',e)).finally(()=>{publicCleanupPending=false;});},3000);}}if(!room){if(leavingRoom===roomCode)return;toast('部屋が終了しました。');goHome();return;}if(room.phase==='closing'){if(leavingRoom===roomCode)return;toast('GMが退出したため、部屋が終了しました。');goHome();return;}maybeTransferHost();if(subscribedGameId!==room.gameId){
    if(unsubscribeClaims)unsubscribeClaims();if(unsubscribeChat)unsubscribeChat();if(unsubscribeDrawing)unsubscribeDrawing();
    unsubscribeClaims=null;unsubscribeChat=null;unsubscribeDrawing=null;activeTurn=undefined;claims={};claimsInitialized=false;chatMessages={};chatRevealedWords={};chatWordPending={};chatGuardKey='';chatGuardPending=null;pendingChats={};subscribedGameId=room.gameId;
   }if(!unsubscribeClaims){unsubscribeClaims=onValue(ref(db,`claims/${code}/${room.gameId}`),snap=>{const first=!claimsInitialized;claimsInitialized=true;claims=snap.val()||{};if(first&&room?.phase==='playing'){const key=`${code}:${room.gameId}:${room.matchId}:${room.turn}`;answerSlotKey='';soundAnswerKey=key;soundAnswerCount=correctEntries(claims[room.turn]).length;if(claims[room.turn]?.ended)soundResultKey=key;}if(room)render();},e=>toast(friendly(e)));}if(!unsubscribeChat){unsubscribeChat=onValue(query(ref(db,`chats/${code}/${room.gameId}`),limitToLast(100)),snap=>{chatMessages=snap.val()||{};renderChat(chatMessages);},e=>toast(friendly(e)));}render();}, e=>toast(friendly(e)));
