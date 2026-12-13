@@ -716,3 +716,28 @@ body.screen-game .brush-slider{left:auto;right:0;transform:none}
 .correct-notice small{font-size:clamp(11px,1.5vw,14px)}
 .round-end-card{max-width:min(680px,92vw)}
 .round-end-card small{max-width:100%;overflow-wrap:anywhere;text-align:center}
+
+/* Lap illustration collection: a shareable image of every drawing in the lap. */
+body.screen-game .round-gallery,body.screen-game .final-gallery{width:auto;display:block;max-width:340px;margin:12px auto 0;height:auto;min-height:44px;padding:11px 16px;font-size:14px}
+body.screen-game .final-controls .final-gallery{margin:0 auto 12px}
+.gallery-dialog{width:min(960px,calc(100vw - 24px));max-height:min(94dvh,980px)}
+.gallery-body{padding:6px 18px 20px;display:flex;flex-direction:column;align-items:center}
+.gallery-image{display:flex;justify-content:center;overflow:auto;max-height:68dvh;width:100%}
+.gallery-image canvas{max-width:100%;height:auto;border-radius:12px;box-shadow:0 8px 28px rgba(0,0,0,.16);background:#fff}
+.gallery-status{min-height:1.4em;margin:12px 0 4px;color:#8a7d70;font-size:13px;text-align:center}
+.gallery-actions{display:flex;gap:12px;flex-wrap:wrap;justify-content:center;margin-top:8px}
+.gallery-actions .primary,.gallery-actions .outline{width:auto;height:44px;margin:0;padding:0 18px;flex:0 0 auto;box-shadow:none}
+.gallery-actions .primary{background:#ff875e}
+.gallery-note{margin:10px 0 0;font-size:12px;color:#a99e92;text-align:center}
+.gallery-options{width:100%;display:flex;flex-direction:column;gap:10px;margin:4px 0 6px}
+.gallery-option{border:1px solid #e3ddcf;border-radius:12px;padding:10px 12px;margin:0}
+.gallery-option legend{font-size:12px;font-weight:800;color:#7a7164;padding:0 6px}
+.gallery-option .seg{display:flex;flex-wrap:wrap;gap:6px}
+.gallery-option .seg label{font-size:12px;font-weight:700;color:#5b5346;background:#fff;border:1px solid #e3ddcf;border-radius:20px;padding:6px 12px;cursor:pointer;display:inline-flex;align-items:center;gap:6px}
+.gallery-option .seg input{accent-color:#eb7966;margin:0;width:auto;height:auto;padding:0;border:0;border-radius:0;background:transparent}
+.gallery-option .seg label:has(input:checked){background:#fff1e6;border-color:#f0c9a6;color:#c2623f}
+.gallery-toggles{display:flex;flex-wrap:wrap;gap:6px 16px;justify-content:center}
+.gallery-toggles label{font-size:12px;font-weight:700;color:#5b5346;display:inline-flex;align-items:center;gap:6px;cursor:pointer}
+.gallery-toggles input{accent-color:#eb7966;margin:0;width:auto;height:auto;padding:0;border:0;border-radius:0;background:transparent}
+.gallery-columns-label{display:inline-flex;align-items:center;gap:8px;font-size:12px;font-weight:700;color:#5b5346}
+.gallery-columns-label select{width:auto;height:32px;padding:0 10px;border:1px solid #e3ddcf;border-radius:8px;background:#fff;color:#5b5346;font-size:12px}
