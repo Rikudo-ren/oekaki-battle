@@ -23,7 +23,6 @@ jobs:
           status=$?
           cat /tmp/npm-test.log
           if [ "$status" -ne 0 ]; then
-            sed -n 's/^# \(::notice .*::.*\)$/\1/p' /tmp/npm-test.log
             python3 - <<'PY'
           from pathlib import Path
           lines = Path('/tmp/npm-test.log').read_text().splitlines()
