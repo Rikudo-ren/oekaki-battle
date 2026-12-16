@@ -29,7 +29,10 @@ let presentationKey='', endSceneKey='', answerSceneKey='', finalSceneKey='', cor
 let galleryCanvas=null, galleryBlob=null, galleryBuilding=false, galleryData=null, galleryContext=null, galleryRequest=0;
 let scoreboardAnimation=null, scoreboardFrame=null, answerSlotKey='';
 const PUBLIC_ROOMS={'OPEN01':'わいわい部屋','OPEN02':'のんびり部屋','OPEN03':'おえかき部屋'};
-const LANGUAGE_KEY='oekaki-language';
+const LANGUAGE_KEY='oekaki-language',PLAYER_NAME_KEY='oekaki-player-name';
+function savedPlayerName(){try{return (localStorage.getItem(PLAYER_NAME_KEY)||'').trim();}catch{return '';}}
+function setPlayerName(value){const name=String(value||'').trim().slice(0,12);try{if(name)localStorage.setItem(PLAYER_NAME_KEY,name);else localStorage.removeItem(PLAYER_NAME_KEY);}catch{}for(const id of ['quick-name','create-name','join-name']){const field=$(id);if(field&&field.value!==name)field.value=name;}return name;}
+function playerNameFor(id){const typed=$(id).value.trim();return setPlayerName(typed||'Unknown');}
 function preferredLanguage(){try{const saved=localStorage.getItem(LANGUAGE_KEY);if(saved==='ja'||saved==='en')return saved;}catch{}return /^ja(?:-|$)/i.test((navigator.languages?.[0]||navigator.language||'').toLowerCase())?'ja':'en';}
 function topicSet(language=room?.language||'ja'){return language==='en'?(soloMode&&!soloAI?Object.keys(englishSoloAliases):englishTopics):topics;}
 function topicLength(word,language=room?.language||'ja'){return Array.from(language==='en'?word.replace(/\s+/g,''):word).length;}
@@ -372,6 +375,8 @@ function setEntryTab(tab){
  $('tab-create').setAttribute('aria-selected',String(create));$('tab-join').setAttribute('aria-selected',String(!create));
 }
 $('tab-create').onclick=()=>setEntryTab('create');$('tab-join').onclick=()=>setEntryTab('join');
+const initialPlayerName=savedPlayerName();for(const id of ['quick-name','create-name','join-name'])$(id).value=initialPlayerName;
+for(const id of ['quick-name','create-name','join-name'])$(id).addEventListener('input',event=>setPlayerName(event.currentTarget.value));
 $('default-language').value=preferredLanguage();
 applyLocale($('default-language').value);
 $('default-language').onchange=()=>{try{localStorage.setItem(LANGUAGE_KEY,$('default-language').value);}catch{}applyLocale($('default-language').value);};
@@ -397,7 +402,7 @@ function updateHintSetting(){
  if(timed&&$('hint-seconds').selectedOptions[0]?.disabled)$('hint-seconds').value='0';
 }
 for(const id of ['time-limit','custom-time'])$(id).addEventListener('change',updateHintSetting);
-$('create').onclick=()=>action($('create'),async()=>{const name=$('create-name').value.trim();if(!name)throw Error('なまえを入力してね。');await connect();const result=await call('createRoom',{name,language:$('default-language').value});enterRoom(result.code);void sweepKnownRooms();});
+$('create').onclick=()=>action($('create'),async()=>{const name=playerNameFor('create-name');await connect();const result=await call('createRoom',{name,language:$('default-language').value});enterRoom(result.code);void sweepKnownRooms();});
 function resetAiModels(){
  $('solo-start').querySelector('strong').textContent=$('ai-key').value.trim()?'✨ ひとりでAI対戦':'✎ ひとりでCPU対戦';
  $('solo-start').querySelector('span').textContent=$('ai-key').value.trim()?'選択したAIと交互に描いて当てよう':'CPUと交互に描いて当てよう';
@@ -423,7 +428,7 @@ $('ai-load-models').onclick=async()=>{
  finally{if(aiModelAbort===controller){aiModelAbort=null;$('ai-load-models').disabled=false;}}
 };
 async function startSolo(){
- const name=$('quick-name').value.trim();if(!name)throw Error('なまえを入力してね。');
+const name=playerNameFor('quick-name');
  const key=$('ai-key').value.trim(),model=$('ai-model').value==='__custom'?$('ai-custom-model').value.trim():$('ai-model').value;
  if(key&&!/^[a-zA-Z0-9._:-]{1,160}$/.test(model))throw Error('AIのモデルを選択するか、モデルIDを入力してね。');
  soloAI=key?{provider:$('ai-provider').value,key,model}:null;
@@ -436,9 +441,9 @@ async function startSolo(){
 $('solo-start').onclick=()=>action($('solo-start'),startSolo);
 $('ai-start').onclick=()=>action($('ai-start'),async()=>{if(!$('ai-key').value.trim())throw Error('AI対戦にはAPIキーを入力してね。');await startSolo();});
 document.querySelectorAll('[data-public-room]').forEach(button=>button.onclick=()=>action(button,async()=>{
- const name=$('quick-name').value.trim();if(!name)throw Error('なまえを入力してね。');await connect();const roomCode=button.dataset.publicRoom;await call('openPublicRoom',{name,code:roomCode,language:$('default-language').value});enterRoom(roomCode);void sweepKnownRooms();
+ const name=playerNameFor('quick-name');await connect();const roomCode=button.dataset.publicRoom;await call('openPublicRoom',{name,code:roomCode,language:$('default-language').value});enterRoom(roomCode);void sweepKnownRooms();
 }));
-$('join').onclick=()=>action($('join'),async()=>{const name=$('join-name').value.trim(), roomCode=$('join-code').value.trim().toUpperCase();if(!name)throw Error('なまえを入力してね。');if(!/^[A-Z0-9]{6}$/.test(roomCode))throw Error('合言葉は半角英数字6文字で入力してね。');await connect();await call('joinRoom',{name,code:roomCode});enterRoom(roomCode);void sweepKnownRooms();});
+$('join').onclick=()=>action($('join'),async()=>{const name=playerNameFor('join-name'), roomCode=$('join-code').value.trim().toUpperCase();if(!/^[A-Z0-9]{6}$/.test(roomCode))throw Error('合言葉は半角英数字6文字で入力してね。');await connect();await call('joinRoom',{name,code:roomCode});enterRoom(roomCode);void sweepKnownRooms();});
 $('leave').onclick=()=>action($('leave'),async()=>{
  const gm=room?.host===user?.uid,roomCode=code;
  if(gm&&!confirm('あなたはGMです。退出すると部屋が解散し、全員がホームに戻ります。退出しますか？'))return;
