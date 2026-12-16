@@ -14,6 +14,7 @@ test('AIの描画と回答は形式と範囲を厳しく検証する',async()=>{
  assert.equal(parseAiDrawing(JSON.stringify({...drawing,strokes:[{...drawing.strokes[0],points:[[0,0],[901,0]]},drawing.strokes[1]]})),null);
  assert.equal(parseAiDrawing(JSON.stringify({...drawing,strokes:[{...drawing.strokes[0],color:'url(evil)'},drawing.strokes[1]]})),null);
  assert.equal(parseAiGuess(' ねこ ',2),'ねこ');assert.equal(parseAiGuess('ねこです',2),null);assert.equal(parseAiGuess('わからない',5),null);assert.equal(parseAiGuess('ねこ！',2),null);
+ assert.equal(parseAiGuess(' WASHING MACHINE ',14,'en'),'washingmachine');assert.equal(parseAiGuess('Cat',3,'en'),'cat');assert.equal(parseAiGuess('unknown',7,'en'),null);assert.equal(parseAiGuess('cat!',3,'en'),null);assert.equal(parseAiGuess('ねこ',2,'en'),null);
 });
 test('モデル一覧はサービスごとに取得し、ページをまたいで対象モデルを選別する',async()=>{
  const old=global.fetch;const calls=[];
@@ -32,9 +33,11 @@ test('3サービスへ画像付き推測と線画の要求を送り、秘密と�
    const res=await call({provider,key:'secret-test',action:'guess',model:provider==='openai'?'gpt-4o':provider==='gemini'?'gemini-1':'claude-test',image,length:2});assert.equal(res.statusCode,200);assert.equal(res.body.text,'ねこ');
    const sent=JSON.stringify(JSON.parse(calls.at(-1).options.body));assert.ok(sent.includes('aGVsbG8='));assert.ok(!sent.includes('secret-test'));assert.ok(!sent.includes('正解はねこ'));
    const draw=await call({provider,key:'secret-test',action:'draw',model:'test-model',word:'ねこ'});assert.equal(draw.statusCode,200);assert.ok(calls.at(-1).options.body.includes('ねこ'));
+   const englishGuess=await call({provider,key:'secret-test',action:'guess',model:provider==='openai'?'gpt-4o':provider==='gemini'?'gemini-1':'claude-test',image,length:14,language:'en'});assert.equal(englishGuess.statusCode,200);assert.match(calls.at(-1).options.body,/English word or phrase/);assert.match(calls.at(-1).options.body,/exactly 14 letters/);
+   const englishDraw=await call({provider,key:'secret-test',action:'draw',model:'test-model',word:'washing machine',language:'en'});assert.equal(englishDraw.statusCode,200);assert.match(calls.at(-1).options.body,/washing machine/);assert.match(calls.at(-1).options.body,/Draw a simple line drawing/);
   }
   global.fetch=async()=>({ok:false,status:401,json:async()=>({error:'secret-test'})});const failed=await call({provider:'openai',key:'secret-test',action:'models'});assert.equal(failed.statusCode,401);assert.ok(!JSON.stringify(failed.body).includes('secret-test'));
-  for(const body of [{provider:'__proto__',key:'a',action:'models'},{provider:'openai',key:'a',action:'guess',model:'../../evil',image,length:2},{provider:'openai',key:'a',action:'guess',model:'gpt-4o',image:'http://bad',length:2}])assert.equal((await call(body)).statusCode,400);
+  for(const body of [{provider:'__proto__',key:'a',action:'models'},{provider:'openai',key:'a',action:'guess',model:'../../evil',image,length:2},{provider:'openai',key:'a',action:'guess',model:'gpt-4o',image:'http://bad',length:2},{provider:'openai',key:'a',action:'guess',model:'gpt-4o',image,length:21,language:'en'},{provider:'openai',key:'a',action:'guess',model:'gpt-4o',image,length:2,language:'fr'},{provider:'openai',key:'a',action:'draw',model:'gpt-4o',word:'traffic light!',language:'en'}])assert.equal((await call(body)).statusCode,400);
   assert.equal((await call({},'GET')).statusCode,405);
  }finally{global.fetch=old;}
 });

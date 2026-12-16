@@ -203,6 +203,7 @@ const en = {
   "ゲームを開始できませんでした。": "Could not start the game.",
   "お題が見つかりません。": "Prompt not found.",
   "答えはひらがなで入力してください。": "Please enter your answer in hiragana.",
+  "答えは英語のアルファベットで入力してください。": "Please answer using English letters.",
   "Please answer using English letters.": "Please answer using English letters.",
   "スタートを待ってね。": "Wait for the start.",
   "時間切れです。結果を待ってね。": "Time is up. Wait for the result.",

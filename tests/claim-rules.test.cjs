@@ -17,11 +17,19 @@ test('未終了の回答や開始前の描画にはサーバー時刻と秘密�
   const verified=rules.verified.$room.$game.$turn.$uid;
   assert.match(verified['.read'],/auth.uid == \$uid/);
   assert.match(verified['.write'],/now >= .*3000/);
-  assert.match(verified['.validate'],/child\('secrets'\)/);
+  assert.match(verified['.validate'],/child\('secrets'\)/);assert.match(verified['.validate'],/child\('answerKeys'\)/);
   assert.match(rules.drawings.$room.$game.$turn.$stroke['.write'],/now >= .*3000/);
   assert.match(rules.secrets.$room.$game.$turn['.read'],/child\('ended'\).*2000/);
 });
 
+test('English answer keys stay private and protect normalized multi-word answers',()=>{
+ const answerKeys=rules.answerKeys.$room.$game;
+ assert.equal(answerKeys['.read'],false);
+ assert.match(answerKeys.$turn['.write'],/phase'\)\.val\(\) == 'starting'/);
+ assert.match(answerKeys.$turn['.write'],/nextTurnIndex/);
+ assert.doesNotMatch(answerKeys.$turn['.write'],/newData\.val\(\) == .*passCandidates/);
+ assert.match(rules.chats.$room.$game.$message['.validate'],/child\('answerKeys'\)/);
+});
 
 test('正解を伏せたチャットだけを保存し、発表前の答え本文を拒否するルール',()=>{
  const rules=JSON.parse(require('node:fs').readFileSync('database.rules.json','utf8')).rules;
@@ -42,8 +50,9 @@ test('パスは描き手のみ正解前に確定し、次のお題はGMだけが
  const pass=rules.passCandidates.$room.$game.$turn,claim=rules.claims.$room.$game.$turn;
  assert.match(pass['.write'],/drawer.*auth.uid/);assert.match(pass['.write'],/!.*slots.*exists/);
  assert.match(pass['.validate'],/child\('secrets'\)/);assert.match(pass['.read'],/host.*reason.*pass/);
+ assert.match(pass['.validate'],/child\('language'\).*'en'.*length <= 30/);assert.match(pass['.validate'],/child\('language'\).*length <= 6/);
  assert.match(claim['.write'],/reason'\).val\(\) == 'pass'.*!data.child\('slots'\).exists\(\).*passCandidates/);
  assert.match(claim.ended.reason['.validate'],/pass/);
- for(const path of [rules.secrets.$room.$game.$turn,rules.hints.$room.$game.$turn])assert.match(path['.write'],/host.*nextTurnIndex.*pass.*2000/);
- for(const root of ['secrets','claims','drawings','chats','hints','verified','chatGuard','passCandidates']){const rule=rules[root].$room.$game['.write'];assert.match(rule,/host/);assert.match(rule,/starting/);}
+ for(const path of [rules.secrets.$room.$game.$turn,rules.answerKeys.$room.$game.$turn,rules.hints.$room.$game.$turn])assert.match(path['.write'],/host.*nextTurnIndex.*pass.*2000/);
+ for(const root of ['secrets','answerKeys','claims','drawings','chats','hints','verified','chatGuard','passCandidates']){const rule=rules[root].$room.$game['.write'];assert.match(rule,/host/);assert.match(rule,/starting/);}
 });

@@ -33,11 +33,12 @@ test('2・3・4文字は1文字、5・6文字は異なる2文字を公開', asyn
 test('英語のお題はASCII小文字で答えられ、長い単語のヒントも作れる', async () => {
   const { englishTopics } = await import('../src/topics-en.mjs');
   const { createHint, hintCharacters } = await import('../src/hints.mjs');
+  const { answerLength, MAX_ENGLISH_ANSWER_LENGTH } = await import('../src/answers.mjs');
   assert.ok(englishTopics.length >= 150);
   assert.equal(new Set(englishTopics).size, englishTopics.length);
   for(const unsuitable of ['bullettrain','riceball','shinkansen','icecream','cottoncandy'])assert.ok(!englishTopics.includes(unsuitable));
-  for(const word of englishTopics)assert.match(word,/^(?=.{2,24}$)[a-z]+(?: [a-z]+)*$/);
-  const hint=createHint('washingmachine',indices=>[...indices].reverse(),'en');
+  for(const word of englishTopics){assert.match(word,/^(?=.{2,24}$)[a-z]+(?: [a-z]+)*$/);assert.ok(answerLength(word,'en')>=2&&answerLength(word,'en')<=MAX_ENGLISH_ANSWER_LENGTH,word);}
+  const hint=createHint('washing machine',indices=>[...indices].reverse(),'en');
   assert.equal(Object.keys(hint).length,2);
   assert.equal(hintCharacters(14,hint).filter(Boolean).length,2);
   assert.throws(()=>createHint('a','en'));

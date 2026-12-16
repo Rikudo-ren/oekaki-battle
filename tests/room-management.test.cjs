@@ -41,7 +41,7 @@ test('部屋の接続記録・安全な片付け・スキップのルールが�
   assert.match(room['.write'],/!data\.child\('online'\)\.exists\(\)/);
   assert.match(room['.write'],/300000/);
   for(const code of ['OPEN01','OPEN02','OPEN03'])assert.ok(room['.write'].includes(`$room == '${code}'`));
-  for(const root of ['secrets','claims','drawings','chats','hints','verified']) {
+  for(const root of ['secrets','answerKeys','claims','drawings','chats','hints','verified']) {
     assert.match(rules[root].$room.$game['.write'],/phase'\)\.val\(\) == 'closing'/);
     assert.match(rules[root].$room.$game['.write'],/!newData\.exists\(\)/);
   }
