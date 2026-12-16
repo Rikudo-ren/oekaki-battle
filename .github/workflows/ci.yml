@@ -26,6 +26,9 @@ jobs:
             python3 - <<'PY'
           from pathlib import Path
           lines = Path('/tmp/npm-test.log').read_text().splitlines()
+          progress = Path('/tmp/oekaki-room-ui-progress.log')
+          if progress.exists() and progress.read_text().splitlines():
+              print(f'::error title=Room UI last checkpoint::{progress.read_text().splitlines()[-1]}')
           failed = next((i for i, line in enumerate(lines) if line.startswith('not ok ')), None)
           if failed is not None:
               details = [lines[failed]]

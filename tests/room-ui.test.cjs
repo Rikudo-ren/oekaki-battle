@@ -5,7 +5,10 @@ const fs=require('fs'),assert=require('assert/strict');
 const exportsByModule={'firebase/app':['initializeApp'],'firebase/auth':['getAuth','signInAnonymously'],'firebase/database':['getDatabase','ref','onValue','push','set','get','runTransaction','query','limitToLast','serverTimestamp','update','onDisconnect']};
 const wait=(ms=70)=>new Promise(r=>setTimeout(r,ms));
 const waitFor=async(predicate,timeout=3000)=>{const deadline=Date.now()+timeout;while(!predicate()){if(Date.now()>=deadline)throw new Error('Timed out waiting for UI state');await wait(25);}};
+const progressPath='/tmp/oekaki-room-ui-progress.log';
+const checkpoint=label=>fs.appendFileSync(progressPath,`${label}\n`);
 test('部屋の退出・切断・離席と空き部屋整理', async()=>{
+fs.writeFileSync(progressPath,'');
 const built=await esbuild.build({entryPoints:['src/app.js'],bundle:true,write:false,format:'iife',plugins:[{name:'fake-firebase',setup(build){build.onResolve({filter:/^firebase\//},a=>({path:a.path,namespace:'fake'}));build.onLoad({filter:/.*/,namespace:'fake'},a=>({contents:exportsByModule[a.path].map(n=>`export const ${n}=(...a)=>globalThis.__firebaseMocks.${n}(...a);`).join('\n'),loader:'js'}));}}]});
 const html=fs.readFileSync('public/index.html','utf8').replace(/<script[^>]*><\/script>/g,'');
 let data={},subs=[],connections={},seq=0,windows=[];
@@ -28,6 +31,7 @@ function disconnect(client){for(const s of subs)if(s.uid===client.uid)s.active=f
 async function sendChat(client,text){client.d.querySelector('#chat-input').value=text;client.d.querySelector('#chat-form').dispatchEvent(new client.w.Event('submit',{bubbles:true,cancelable:true}));await wait();}
 async function drawStroke(client){const canvas=client.d.querySelector('#canvas');canvas.getBoundingClientRect=()=>({left:0,top:0,width:900,height:900});for(const [type,x,y] of [['pointerdown',10,10],['pointermove',150,150],['pointerup',150,150]])canvas.dispatchEvent(new client.w.MouseEvent(type,{clientX:x,clientY:y,bubbles:true}));await wait(100);}
 async function roomWithTwo(){const host=makeClient('host'),guest=makeClient('guest');host.d.querySelector('#create-name').value='ホスト';host.d.querySelector('#create').click();await wait();const code=Object.keys(data.rooms)[0];guest.d.querySelector('#join-name').value='ゲスト';guest.d.querySelector('#join-code').value=code;guest.d.querySelector('#join').click();await wait();assert.ok(getPath(`rooms/${code}/online/host`));assert.ok(getPath(`rooms/${code}/online/guest`));return {host,guest,code};}
+checkpoint('section near line 31');
 // Tabs, settings and chat are accessible without scrolling the main game view.
 {
  const c=makeClient('host');c.d.querySelector('#tab-join').click();assert.equal(c.d.body.classList.contains('join-mode'),true);assert.equal(c.d.querySelector('#tab-join').getAttribute('aria-selected'),'true');c.d.querySelector('#tab-create').click();assert.equal(c.d.body.classList.contains('join-mode'),false);
@@ -40,6 +44,7 @@ async function roomWithTwo(){const host=makeClient('host'),guest=makeClient('gue
  const returning=makeClient('returning',undefined,'Saved name');for(const id of ['quick-name','create-name','join-name'])assert.equal(returning.d.querySelector(`#${id}`).value,'Saved name');returning.dom.window.close();
  const anonymous=makeClient('anonymous');anonymous.d.querySelector('#create').click();await wait();assert.equal(getPath('rooms/'+Object.keys(data.rooms)[0]+'/players/anonymous/name'),'Unknown');anonymous.dom.window.close();data={};subs=[];
 }
+checkpoint('section near line 43');
 // Dynamic player labels and built-in CPU names follow the selected UI locale.
 {
  const c=makeClient('locale');const language=c.d.querySelector('#default-language');language.value='en';language.dispatchEvent(new c.w.Event('change'));c.d.querySelector('#quick-name').value='Player';c.d.querySelector('#solo-start').click();await wait(150);
@@ -49,6 +54,7 @@ async function roomWithTwo(){const host=makeClient('host'),guest=makeClient('gue
  language.value='ja';language.dispatchEvent(new c.w.Event('change'));await wait(30);assert.match(c.d.querySelector('#players').textContent,/もも CPU/);assert.match(c.d.querySelector('#players').textContent,/（あなた）/);
  c.d.querySelector('#leave').click();await wait();c.dom.window.close();data={};subs=[];
 }
+checkpoint('section near line 52');
 // Public room entrances are shared, reusable after everyone leaves, and let
 // a newcomer join the finished room without revealing private rooms.
 {
@@ -59,6 +65,7 @@ async function roomWithTwo(){const host=makeClient('host'),guest=makeClient('gue
  host.d.querySelector('#leave').click();await wait();assert.equal(getPath('rooms/OPEN01'),undefined);for(const c of [guest,late]){assert.equal(c.d.querySelector('#home').classList.contains('hidden'),false);assert.match(c.d.querySelector('#toast').textContent,/GMが退出/);}
  host.d.querySelector('[data-public-room="OPEN01"]').click();await wait();assert.ok(getPath('rooms/OPEN01/players/host'));host.dom.window.close();guest.dom.window.close();late.dom.window.close();data={};subs=[];
 }
+checkpoint('section near line 62');
 // Single-player uses local data, draws a prepared topic and rejects wrong
 // guesses. CPU answers are simulated without any Firebase writes.
 {
@@ -71,6 +78,7 @@ async function roomWithTwo(){const host=makeClient('host'),guest=makeClient('gue
  // Switching to a real room after solo restores the Firebase client.
  c.d.querySelector('#create-name').value='人間';c.d.querySelector('#create').click();await wait();assert.ok(data.rooms);c.dom.window.close();data={};subs=[];
 }
+checkpoint('section near line 74');
 // AI mode has one AI opponent, and sends drawings and guesses to the selected model.
 {
  const c=makeClient('human');Object.defineProperty(c.w.crypto,'getRandomValues',{value:a=>{a.fill(0);return a;}});let elapsed=0;const now=Date.now;c.w.Date.now=()=>now()+elapsed;c.w.__firebaseMocks.serverTimestamp=()=>({'.sv':'timestamp'});const calls=[];
@@ -82,6 +90,7 @@ async function roomWithTwo(){const host=makeClient('host'),guest=makeClient('gue
  assert.match(c.d.querySelector('.game-player.is-drawer').textContent,/あい AI/);assert.equal(calls.filter(x=>x.action==='draw').length,1);assert.equal(calls.find(x=>x.action==='draw').model,'gpt-test');assert.equal(calls.find(x=>x.action==='draw').word,'うさぎ');assert.match(c.d.querySelector('#ai-game-status').textContent,/AIが生成した絵/);assert.ok(c.painted.length>0);
  c.d.querySelector('#leave').click();await wait(150);assert.equal(c.d.querySelector('#home').classList.contains('hidden'),false);assert.deepEqual(data,{});c.dom.window.close();data={};subs=[];
 }
+checkpoint('section near line 85');
 // Invalid models do not start; an API failure is visible and never simulated.
 {
  const c=makeClient('human');Object.defineProperty(c.w.crypto,'getRandomValues',{value:a=>{a.fill(0);return a;}});let elapsed=0;const now=Date.now;c.w.Date.now=()=>now()+elapsed;c.w.__firebaseMocks.serverTimestamp=()=>({'.sv':'timestamp'});let count=0;
@@ -91,6 +100,7 @@ async function roomWithTwo(){const host=makeClient('host'),guest=makeClient('gue
  assert.equal(count,1);assert.match(c.d.querySelector('#ai-game-status').textContent,/APIキーを確認/);assert.match(c.d.querySelector('#ai-game-status').textContent,/CPUの代行はありません/);assert.doesNotMatch(c.d.querySelector('#chat-messages').textContent,/あい AI.*正解/);
  c.d.querySelector('#leave').click();await wait();c.dom.window.close();data={};subs=[];
 }
+checkpoint('section near line 94');
 // A delayed AI response after a turn ends cannot submit an answer or points.
 {
  const c=makeClient('human');Object.defineProperty(c.w.crypto,'getRandomValues',{value:a=>{a.fill(0);return a;}});let elapsed=0,release;const now=Date.now;c.w.Date.now=()=>now()+elapsed;c.w.__firebaseMocks.serverTimestamp=()=>({'.sv':'timestamp'});
@@ -99,6 +109,7 @@ async function roomWithTwo(){const host=makeClient('host'),guest=makeClient('gue
  c.d.querySelector('#gm-open').click();c.d.querySelector('#whistle').click();await wait(150);release();await wait(350);assert.doesNotMatch(c.d.querySelector('#chat-messages').textContent,/あい AI.*正解/);assert.doesNotMatch(c.d.querySelector('#chat-messages').textContent,/いぬ/);
  c.d.querySelector('#leave').click();await wait();c.dom.window.close();data={};subs=[];
 }
+checkpoint('section near line 102');
 // A slow AI draw is not replaced by a prepared CPU drawing after 8 seconds.
 {
  const c=makeClient('human');Object.defineProperty(c.w.crypto,'getRandomValues',{value:a=>{a.fill(1);return a;}});let elapsed=0,release;const now=Date.now;c.w.Date.now=()=>now()+elapsed;c.w.__firebaseMocks.serverTimestamp=()=>({'.sv':'timestamp'});let requests=0;
@@ -106,12 +117,14 @@ async function roomWithTwo(){const host=makeClient('host'),guest=makeClient('gue
  c.d.querySelector('#quick-name').value='ひとり';c.d.querySelector('#ai-key').value='key';c.d.querySelector('#ai-model').value='__custom';c.d.querySelector('#ai-custom-model').value='test-model';c.d.querySelector('#ai-start').click();await wait(150);c.d.querySelector('#start').click();await wait(650);assert.equal(requests,1);elapsed+=12000;await wait(500);assert.equal(c.painted.length,0);assert.match(c.d.querySelector('#ai-game-status').textContent,/生成を依頼/);release();await wait(650);assert.ok(c.painted.length>0);assert.match(c.d.querySelector('#ai-game-status').textContent,/AIが生成した絵/);
  c.d.querySelector('#leave').click();await wait();c.dom.window.close();data={};subs=[];
 }
+checkpoint('section near line 109');
 // A failed drawing remains blank and displays the actual safe error.
 {
  const c=makeClient('human');Object.defineProperty(c.w.crypto,'getRandomValues',{value:a=>{a.fill(1);return a;}});c.w.fetch=async(url)=>url==='/api/ai'?({ok:false,json:async()=>({error:'利用制限または料金枠を確認してください。'})}):({ok:true,arrayBuffer:async()=>new ArrayBuffer(0)});
  c.d.querySelector('#quick-name').value='ひとり';c.d.querySelector('#ai-key').value='key';c.d.querySelector('#ai-model').value='__custom';c.d.querySelector('#ai-custom-model').value='test-model';c.d.querySelector('#ai-start').click();await wait(150);c.d.querySelector('#start').click();await wait(4000);assert.equal(c.painted.length,0);assert.match(c.d.querySelector('#ai-game-status').textContent,/利用制限/);assert.match(c.d.querySelector('#ai-game-status').textContent,/CPUの絵は使いません/);
  c.d.querySelector('#leave').click();await wait();c.dom.window.close();data={};subs=[];
 }
+checkpoint('section near line 115');
 // A complete solo lap and an extra lap, including simulated CPU guesses on
 // the human's drawing turn. A virtual clock avoids waiting for animations.
 {
@@ -139,15 +152,18 @@ for(const phase of ['lobby','playing','finished']){
  assert.equal(guest.d.querySelector('#home').classList.contains('hidden'),false);assert.match(guest.d.querySelector('#toast').textContent,/GMが退出/);assert.equal(host.d.querySelector('#home').classList.contains('hidden'),false);
  host.dom.window.close();guest.dom.window.close();data={};subs=[];
 }
+checkpoint('section near line 142');
 // A non-GM leaving does not dissolve the room.
 {
  const {host,guest,code}=await roomWithTwo();guest.d.querySelector('#leave').click();await wait();assert.equal(getPath(`rooms/${code}/host`),'host');assert.ok(getPath(`rooms/${code}/players/host`));assert.equal(getPath(`rooms/${code}/players/guest`),undefined);
  host.d.querySelector('#leave').click();await wait();assert.equal(getPath(`rooms/${code}`),undefined);host.dom.window.close();guest.dom.window.close();data={};subs=[];
 }
+checkpoint('section near line 147');
 // Unexpected host disconnect triggers election and leaves guest in the room.
 {
  const {host,guest,code}=await roomWithTwo();disconnect(host);await wait(400);assert.equal(getPath(`rooms/${code}/host`),'guest');assert.equal(getPath(`rooms/${code}/online/host`),undefined);guest.d.querySelector('#leave').click();await wait();assert.equal(getPath(`rooms/${code}`),undefined);guest.dom.window.close();data={};subs=[];
 }
+checkpoint('section near line 151');
 // An absent drawer is skipped immediately without result scenes; existing answers keep points.
 {
  const {host,guest,code}=await roomWithTwo(),third=makeClient('third');third.d.querySelector('#join-name').value='3人目';third.d.querySelector('#join-code').value=code;third.d.querySelector('#join').click();await wait();host.d.querySelector('#time-limit').value='0';host.d.querySelector('#start').click();await wait();const game=getPath(`rooms/${code}/gameId`),start=Date.now()-10000;
@@ -155,26 +171,31 @@ for(const phase of ['lobby','playing','finished']){
  assert.equal(getPath(`claims/${code}/${game}/0`).ended.reason,'skip');assert.equal(getPath(`rooms/${code}/turn`),1);assert.equal(getPath(`rooms/${code}/drawer`),'host');assert.equal(getPath(`rooms/${code}/maxCorrect`),1);assert.match(host.d.querySelector('#game-players').textContent,/3人目.*1 pt/);for(const id of ['round-end','answer-scene','scoreboard'])assert.ok(host.d.querySelector('#'+id).classList.contains('hidden'),id);assert.doesNotMatch(host.d.querySelector('#result').textContent,/離席|正解者はいません/);
  host.d.querySelector('#leave').click();await wait();assert.equal(getPath(`rooms/${code}`),undefined);host.dom.window.close();third.dom.window.close();data={};subs=[];
 }
+checkpoint('section near line 158');
 // A drawer already offline is omitted when advancing, with the original turn ID preserved.
 {
  const {host,guest,code}=await roomWithTwo(),third=makeClient('third');third.d.querySelector('#join-name').value='3人目';third.d.querySelector('#join-code').value=code;third.d.querySelector('#join').click();await wait();host.d.querySelector('#start').click();await wait();const game=getPath(`rooms/${code}/gameId`);disconnect(guest);write(`rooms/${code}/schedule`,['host','guest','third']);write(`rooms/${code}/scheduleIndex`,0);write(`rooms/${code}/turn`,0);write(`rooms/${code}/drawer`,'host');write(`rooms/${code}/turnIds`,{2:7});write(`rooms/${code}/lengths/7`,2);write(`secrets/${code}/${game}/7`,'ねこ');write(`claims/${code}/${game}/0`,{ended:{reason:'whistle',at:Date.now()-14000}});notify([`rooms/${code}`,`claims/${code}/${game}/0`]);await wait(500);host.d.querySelector('#next').click();await wait(300);assert.equal(getPath(`rooms/${code}/scheduleIndex`),2);assert.equal(getPath(`rooms/${code}/turn`),7);assert.equal(getPath(`rooms/${code}/drawer`),'third');assert.equal(getPath(`claims/${code}/${game}/1`),undefined);host.d.querySelector('#leave').click();await wait();host.dom.window.close();third.dom.window.close();data={};subs=[];
 }
+checkpoint('section near line 162');
 // A persisted skip stays silent even if the host has not advanced yet.
 {
  const {host,guest,code}=await roomWithTwo();host.d.querySelector('#start').click();await wait();const game=getPath(`rooms/${code}/gameId`);const transaction=host.w.__firebaseMocks.runTransaction;host.w.__firebaseMocks.runTransaction=async(p,cb)=>p===`rooms/${code}`?new Promise(()=>{}):transaction(p,cb);
  write(`rooms/${code}/drawer`,'guest');write(`claims/${code}/${game}/0`,{ended:{reason:'skip',at:Date.now()-5000},slots:{s0:{uid:'host',at:Date.now()-10000,startedAt:Date.now()-12000,duration:60}}});write(`chats/${code}/${game}/mock`,{uid:'host',name:'ホスト',text:'●●●',kind:'correct',turn:0,at:Date.now()});notify([`rooms/${code}`,`claims/${code}/${game}/0`,`chats/${code}/${game}`]);await wait(500);
  for(const id of ['round-end','answer-scene','scoreboard','result'])assert.ok(host.d.querySelector('#'+id).classList.contains('hidden'),id);assert.match(host.d.querySelector('#chat-messages').textContent,/●/);assert.doesNotMatch(host.d.querySelector('#chat-messages').textContent,/正解！ [ぁ-ゖー]+/);host.w.__firebaseMocks.runTransaction=transaction;host.dom.window.close();guest.dom.window.close();data={};subs=[];
 }
+checkpoint('section near line 168');
 // If the GM disconnects after recording a skip, the new GM completes it.
 {
  const {host,guest,code}=await roomWithTwo(),third=makeClient('third');third.d.querySelector('#join-name').value='3人目';third.d.querySelector('#join-code').value=code;third.d.querySelector('#join').click();await wait();host.d.querySelector('#start').click();await wait();const game=getPath(`rooms/${code}/gameId`);
  write(`rooms/${code}/schedule`,['host','guest','third']);write(`rooms/${code}/scheduleIndex`,0);write(`rooms/${code}/turn`,0);write(`rooms/${code}/drawer`,'host');write(`claims/${code}/${game}/0`,{ended:{reason:'skip',at:Date.now()-100}});disconnect(host);notify([`rooms/${code}`,`claims/${code}/${game}/0`]);await wait(900);
  assert.equal(getPath(`rooms/${code}/host`),'guest');assert.equal(getPath(`rooms/${code}/turn`),1);assert.equal(getPath(`rooms/${code}/drawer`),'guest');assert.ok(guest.d.querySelector('#answer-scene').classList.contains('hidden'));guest.d.querySelector('#leave').click();await wait();guest.dom.window.close();third.dom.window.close();data={};subs=[];
 }
+checkpoint('section near line 174');
 // With no other connected players, finishing replaces an unplayable turn.
 {
  const {host,guest,code}=await roomWithTwo();host.d.querySelector('#start').click();await wait();const game=getPath(`rooms/${code}/gameId`);write(`rooms/${code}/drawer`,'guest');notify([`rooms/${code}/drawer`]);disconnect(guest);write(`rooms/${code}/lastDisconnects/guest`,Date.now()-50);notify([`rooms/${code}/lastDisconnects/guest`]);await wait(700);assert.equal(getPath(`claims/${code}/${game}/0`).ended.reason,'skip');assert.equal(getPath(`rooms/${code}/phase`),'finished');assert.ok(host.d.querySelector('#answer-scene').classList.contains('hidden'));host.d.querySelector('#leave').click();await wait();host.dom.window.close();data={};subs=[];
 }
+checkpoint('section near line 178');
 // The new default is used in a real start, and typing outside controls goes
 // to chat without consuming shortcuts, dialogs or IME composition events.
 {
@@ -194,6 +215,7 @@ for(const phase of ['lobby','playing','finished']){
  input.value='x'.repeat(200);input.blur();key(guest.d.body,'b');assert.equal(input.value.length,200);
  host.dom.window.close();guest.dom.window.close();data={};subs=[];
 }
+checkpoint('section near line 197');
 // Timed gauge, word length and hint are visible to both roles and use the
 // same bands as scoring. A hint is announced only to answerers.
 {
@@ -206,10 +228,12 @@ for(const phase of ['lobby','playing','finished']){
  write(`claims/${code}/${game}/0`,{ended:{reason:'whistle',at:Date.now()}});notify([`claims/${code}/${game}/0`]);await wait();assert.equal(guest.d.querySelector('#hint-notice').classList.contains('hidden'),true);assert.equal(guest.d.querySelector('#hint-state').classList.contains('hidden'),true);
  host.dom.window.close();guest.dom.window.close();data={};subs=[];
 }
+checkpoint('section near line 209');
 // No timer means no three-band gauge.
 {
  const {host,guest,code}=await roomWithTwo();host.d.querySelector('#time-limit').value='0';host.d.querySelector('#start').click();await wait(300);assert.equal(host.d.querySelector('#score-gauge').classList.contains('hidden'),true);assert.match(host.d.querySelector('#word-count').textContent,/文字/);host.dom.window.close();guest.dom.window.close();data={};subs=[];
 }
+checkpoint('section near line 213');
 // Drawing is sent while the pointer is still down, and undo removes a full stroke.
 {
  const {host,guest,code}=await roomWithTwo();host.d.querySelector('#start').click();await wait();const game=getPath(`rooms/${code}/gameId`);write(`rooms/${code}/schedule`,['host','guest']);write(`rooms/${code}/drawer`,'host');write(`rooms/${code}/turnStartedAt`,Date.now()-4000);notify([`rooms/${code}`]);await wait(250);
@@ -219,6 +243,7 @@ for(const phase of ['lobby','playing','finished']){
  point('pointermove',200,200);point('pointerup',200,200);await wait(160);assert.equal(host.d.querySelector('#undo').disabled,false);host.d.querySelector('#undo').click();await wait();const {reduceDrawingEvents}=await import('../src/drawing.mjs');assert.deepEqual(reduceDrawingEvents(Object.values(getPath(`drawings/${code}/${game}/0`))),[]);
  host.d.querySelector('#leave').click();await wait();host.dom.window.close();guest.dom.window.close();data={};subs=[];
 }
+checkpoint('section near line 222');
 // Eraser size is independent, streamed while drawing and undoable as one stroke.
 {
  const {host,guest,code}=await roomWithTwo();host.d.querySelector('#start').click();await wait();const game=getPath(`rooms/${code}/gameId`);write(`rooms/${code}/schedule`,['host','guest']);write(`rooms/${code}/drawer`,'host');write(`rooms/${code}/turnStartedAt`,Date.now()-4000);notify([`rooms/${code}`]);await wait(250);
@@ -229,6 +254,7 @@ for(const phase of ['lobby','playing','finished']){
  pen.click();assert.equal(slider.value,'11');assert.equal(slider.max,'24');assert.match(slider.getAttribute('aria-label'),/ペン/);assert.equal(eraserSlider.value,'80');eraser.click();assert.equal(eraserSlider.value,'80');
  host.d.querySelector('#leave').click();await wait();host.dom.window.close();guest.dom.window.close();data={};subs=[];
 }
+checkpoint('section near line 232');
 // At the lap boundary, wait for the GM and continue without a final ranking.
 {
  const {host,guest,code}=await roomWithTwo();host.d.querySelector('#time-limit').value='0';host.d.querySelector('#start').click();await wait();const game=getPath(`rooms/${code}/gameId`);
@@ -241,18 +267,21 @@ for(const phase of ['lobby','playing','finished']){
  host.d.querySelector('#round-continue').click();await wait(300);assert.equal(getPath(`rooms/${code}/phase`),'playing');assert.equal(getPath(`rooms/${code}/extraRounds`),1);assert.equal(getPath(`rooms/${code}/turn`),8);assert.ok(getPath(`rooms/${code}/schedule`).includes('late'));late.dom.window.close();
  host.d.querySelector('#leave').click();await wait();host.dom.window.close();guest.dom.window.close();data={};subs=[];
 }
+checkpoint('section near line 244');
 // A disconnected GM leaves the lap decision to the newly elected GM.
 {
  const {host,guest,code}=await roomWithTwo(),third=makeClient('third');third.d.querySelector('#join-name').value='3人目';third.d.querySelector('#join-code').value=code;third.d.querySelector('#join').click();await wait();host.d.querySelector('#start').click();await wait();const game=getPath(`rooms/${code}/gameId`);
  write(`rooms/${code}/schedule`,['host','guest','third']);write(`rooms/${code}/scheduleIndex`,2);write(`rooms/${code}/turn`,2);write(`rooms/${code}/drawer`,'third');write(`claims/${code}/${game}/2`,{ended:{reason:'skip',at:Date.now()-100}});notify([`rooms/${code}`,`claims/${code}/${game}/2`]);await wait(600);assert.equal(getPath(`rooms/${code}/phase`),'roundEnd');disconnect(host);await wait(800);
  assert.equal(getPath(`rooms/${code}/host`),'guest');assert.equal(getPath(`rooms/${code}/phase`),'roundEnd');assert.ok(!guest.d.querySelector('#round-choice-actions').classList.contains('hidden'));assert.ok(guest.d.querySelector('#final-ranking').classList.contains('hidden'));guest.d.querySelector('#round-finish').click();await wait();assert.equal(getPath(`rooms/${code}/phase`),'finished');assert.ok(!third.d.querySelector('#final-ranking').classList.contains('hidden'));guest.d.querySelector('#leave').click();await wait();guest.dom.window.close();third.dom.window.close();data={};subs=[];
 }
+checkpoint('section near line 250');
 // The new GM can resume preparing the next lap after a host disconnect.
 {
  const {host,guest,code}=await roomWithTwo(),third=makeClient('third');third.d.querySelector('#join-name').value='3人目';third.d.querySelector('#join-code').value=code;third.d.querySelector('#join').click();await wait();host.d.querySelector('#start').click();await wait();const game=getPath(`rooms/${code}/gameId`);
  write(`rooms/${code}/order`,['host','guest','third']);write(`rooms/${code}/schedule`,['host','guest','third']);write(`rooms/${code}/scheduleIndex`,2);write(`rooms/${code}/turn`,2);write(`rooms/${code}/drawer`,'third');write(`claims/${code}/${game}/2`,{ended:{reason:'skip',at:Date.now()-100}});
  const original=host.w.__firebaseMocks.set;let release;const blocked=new Promise(resolve=>{release=resolve;});host.w.__firebaseMocks.set=async(p,v)=>{if(p===`secrets/${code}/${game}/8`)await blocked;return original(p,v);};notify([`rooms/${code}`,`claims/${code}/${game}/2`]);await wait(700);assert.equal(getPath(`rooms/${code}/phase`),'roundEnd');host.d.querySelector('#round-continue').click();await wait(150);assert.equal(getPath(`rooms/${code}/phase`),'starting');assert.equal(getPath(`rooms/${code}/startOrigin`),'round');disconnect(host);await wait(1600);assert.equal(getPath(`rooms/${code}/host`),'guest');assert.equal(getPath(`rooms/${code}/phase`),'playing');assert.equal(getPath(`rooms/${code}/extraRounds`),1);assert.equal(getPath(`rooms/${code}/drawer`),'guest');release();await wait(150);guest.d.querySelector('#leave').click();await wait();guest.dom.window.close();third.dom.window.close();data={};subs=[];
 }
+checkpoint('section near line 256');
 // Guard is warmed up, guesses use concurrent writes, and no pending answer is displayed raw.
 {
  const {host,guest,code}=await roomWithTwo();host.d.querySelector('#time-limit').value='60';host.d.querySelector('#start').click();await wait();const game=getPath(`rooms/${code}/gameId`);write(`rooms/${code}/drawer`,'host');write(`rooms/${code}/schedule`,['host','guest']);write(`rooms/${code}/turnStartedAt`,Date.now()-4000);write(`secrets/${code}/${game}/0`,'が');write(`rooms/${code}/lengths/0`,1);notify([`rooms/${code}`]);await wait(400);
@@ -263,6 +292,7 @@ for(const phase of ['lobby','playing','finished']){
  await sendChat(guest,'か\u3099');assert.equal(verifyReads,0);assert.equal(getPath(`claims/${code}/${game}/0/slots/s0/uid`),'guest');const entries=Object.values(getPath(`chats/${code}/${game}`));assert.ok(entries.some(m=>m.kind==='correct'&&m.text==='●●●'));assert.ok(!entries.some(m=>m.text==='が'||m.text==='か\u3099'));
  host.d.querySelector('#leave').click();await wait();host.dom.window.close();guest.dom.window.close();data={};subs=[];
 }
+checkpoint('section near line 266');
 // A delayed correct candidate cannot become visible in a different turn.
 {
  const {host,guest,code}=await roomWithTwo();host.d.querySelector('#start').click();await wait();const game=getPath(`rooms/${code}/gameId`);write(`rooms/${code}/drawer`,'host');write(`rooms/${code}/schedule`,['host','guest']);write(`rooms/${code}/turnStartedAt`,Date.now()-4000);write(`secrets/${code}/${game}/0`,'ねこ');notify([`rooms/${code}`]);await wait(400);
@@ -270,6 +300,7 @@ for(const phase of ['lobby','playing','finished']){
  write(`claims/${code}/${game}/0`,{ended:{reason:'skip',at:Date.now()}});write(`rooms/${code}/turn`,1);write(`rooms/${code}/scheduleIndex`,1);write(`rooms/${code}/drawer`,'guest');write(`rooms/${code}/turnStartedAt`,Date.now());write(`secrets/${code}/${game}/1`,'いぬ');notify([`rooms/${code}`,`claims/${code}/${game}/0`]);await wait();release();await wait(200);assert.ok(!Object.values(getPath(`chats/${code}/${game}`)||{}).some(m=>m.text==='ねこ'));assert.equal(getPath(`claims/${code}/${game}/0/slots`),undefined);
  host.d.querySelector('#leave').click();await wait();host.dom.window.close();guest.dom.window.close();data={};subs=[];
 }
+checkpoint('section near line 273');
 // Consecutive and batched correct claims announce every name to every player.
 {
  const {host,guest,code}=await roomWithTwo(),third=makeClient('third'),fourth=makeClient('fourth');for(const [c,name] of [[third,'3人目'],[fourth,'4人目']]){c.d.querySelector('#join-name').value=name;c.d.querySelector('#join-code').value=code;c.d.querySelector('#join').click();await wait();}host.d.querySelector('#start').click();await wait();const game=getPath(`rooms/${code}/gameId`);
@@ -283,6 +314,7 @@ for(const phase of ['lobby','playing','finished']){
  guest.d.querySelector('#chat-input').value='次の答え';notify([`rooms/${code}`]);await wait();assert.equal(guest.d.querySelector('#chat-input').value,'次の答え');write(`rooms/${code}/turn`,8);notify([`rooms/${code}`]);await wait();assert.equal(guest.d.querySelector('#chat-input').value,'');guest.d.querySelector('#chat-input').value='再開前の文字';write(`rooms/${code}/matchId`,'new-match');write(`rooms/${code}/turn`,0);notify([`rooms/${code}`]);await wait();assert.equal(guest.d.querySelector('#chat-input').value,'');
  host.d.querySelector('#leave').click();await wait();for(const c of [host,guest,third,fourth])c.dom.window.close();data={};subs=[];
 }
+checkpoint('section near line 286');
 // A late acknowledgement cannot clear a new turn's draft or block the next send.
 {
  const {host,guest,code}=await roomWithTwo();host.d.querySelector('#start').click();await wait();const game=getPath(`rooms/${code}/gameId`);write(`rooms/${code}/schedule`,['host','guest']);write(`rooms/${code}/drawer`,'host');write(`rooms/${code}/turnStartedAt`,Date.now()-4000);notify([`rooms/${code}`]);await wait(350);
@@ -290,6 +322,7 @@ for(const phase of ['lobby','playing','finished']){
  write(`rooms/${code}/turn`,1);write(`rooms/${code}/scheduleIndex`,1);write(`rooms/${code}/drawer`,'host');write(`rooms/${code}/turnStartedAt`,Date.now()-4000);notify([`rooms/${code}`]);await wait();assert.equal(input.value,'');assert.equal(guest.d.querySelector('#chat-form button').disabled,false);input.value='まえ';release();await wait(100);assert.equal(input.value,'まえ');
  host.d.querySelector('#leave').click();await wait();host.dom.window.close();guest.dom.window.close();data={};subs=[];
 }
+checkpoint('section near line 293');
 // Two answer slots: the first answer does not reveal or end the turn.
 {
  const {host,guest,code}=await roomWithTwo();const third=makeClient('third');third.d.querySelector('#join-name').value='さんにんめ';third.d.querySelector('#join-code').value=code;third.d.querySelector('#join').click();await wait();
@@ -321,6 +354,7 @@ for(const phase of ['lobby','playing','finished']){
  write(`rooms/${code}/turnStartedAt`,Date.now()-64000);notify([`rooms/${code}/turnStartedAt`]);await wait(500);assert.equal(getPath(`claims/${code}/${game}/1`).ended.reason,'time');assert.match(host.d.querySelector('#result').textContent,/時間切れ/);
  host.dom.window.close();guest.dom.window.close();third.dom.window.close();data={};subs=[];
 }
+checkpoint('section near line 324');
 // Pass keeps the original timer, changes only the topic and clears the drawing.
 {
  const {host,guest,code}=await roomWithTwo();host.d.querySelector('#time-limit').value='60';host.d.querySelector('#start').click();await wait();const game=getPath(`rooms/${code}/gameId`);
@@ -335,6 +369,7 @@ for(const phase of ['lobby','playing','finished']){
  write(`rooms/${code}/turnStartedAt`,Date.now()-4000);notify([`rooms/${code}/turnStartedAt`]);await wait(350);await sendChat(guest,getPath(`secrets/${code}/${game}/9`));await wait(3400);assert.equal(getPath(`claims/${code}/${game}/9/slots/s0/uid`),'guest');assert.match(host.d.querySelector('#result').textContent,/ホスト \+15点/);assert.match(host.d.querySelector('#result').textContent,/ゲスト \+20点/);write(`claims/${code}/${game}/9/ended/at`,Date.now()-13000);notify([`claims/${code}/${game}/9`]);await wait(300);host.d.querySelector('#next').click();await wait();assert.equal(getPath(`rooms/${code}/turn`),1);assert.equal(getPath(`rooms/${code}/scheduleIndex`),1);
  host.dom.window.close();guest.dom.window.close();data={};subs=[];
 }
+checkpoint('section near line 338');
 // The pass announcement consumes time too; an expired turn ends immediately.
 {
  const {host,guest,code}=await roomWithTwo();host.d.querySelector('#time-limit').value='30';host.d.querySelector('#start').click();await wait();const game=getPath(`rooms/${code}/gameId`);
@@ -343,6 +378,7 @@ for(const phase of ['lobby','playing','finished']){
  await wait(3000);assert.equal(getPath(`rooms/${code}/turn`),8);assert.equal(getPath(`claims/${code}/${game}/8/ended/reason`),'time');assert.equal(host.d.querySelector('#countdown').classList.contains('hidden'),true);
  host.dom.window.close();guest.dom.window.close();data={};subs=[];
 }
+checkpoint('section near line 346');
 // Configurable awards survive returning to the lobby and include drawer points.
 {
  const {host,guest,code}=await roomWithTwo();host.d.querySelector('#time-limit').value='60';host.d.querySelector('#answer-early').value='24';host.d.querySelector('#drawer-early').value='12';host.d.querySelector('#start').click();await wait();const game=getPath(`rooms/${code}/gameId`);
@@ -350,6 +386,7 @@ for(const phase of ['lobby','playing','finished']){
  host.d.querySelector('#gm-open').click();host.d.querySelector('#force-end').click();await wait();assert.equal(getPath(`rooms/${code}/players/host/score`),12);assert.equal(getPath(`rooms/${code}/players/guest/score`),24);assert.equal(host.d.querySelector('#answer-early').value,'24');assert.equal(host.d.querySelector('#drawer-early').value,'12');
  host.dom.window.close();guest.dom.window.close();data={};subs=[];
 }
+checkpoint('section near line 353');
 // GM can return the match to the lobby with confirmed scores, then restart cleanly.
 {
  const {host,guest,code}=await roomWithTwo();host.d.querySelector('#time-limit').value='0';host.d.querySelector('#start').click();await wait();const game=getPath(`rooms/${code}/gameId`);
@@ -361,6 +398,7 @@ for(const phase of ['lobby','playing','finished']){
  const newGame=getPath(`rooms/${code}/gameId`);write(`rooms/${code}/drawer`,'host');write(`rooms/${code}/turnStartedAt`,Date.now()-4000);notify([`rooms/${code}`]);await wait(250);await sendChat(guest,getPath(`secrets/${code}/${newGame}/0`));assert.equal(getPath(`claims/${code}/${newGame}/0/slots/s0/uid`),'guest');
  host.dom.window.close();guest.dom.window.close();data={};subs=[];
 }
+checkpoint('section near line 364');
 // Play a full two-person lap through the normal result screens, then replay.
 {
  const {host,guest,code}=await roomWithTwo();host.d.querySelector('#time-limit').value='0';host.d.querySelector('#start').click();await wait();const game=getPath(`rooms/${code}/gameId`);
@@ -370,6 +408,7 @@ for(const phase of ['lobby','playing','finished']){
  assert.equal(getPath(`rooms/${code}/phase`),'roundEnd');assert.ok(host.d.querySelector('#final-ranking').classList.contains('hidden'));host.d.querySelector('#round-finish').click();await wait();assert.equal(getPath(`rooms/${code}/phase`),'finished');assert.match(host.d.querySelector('#result').textContent,/ポイント/);for(const c of [host,guest]){assert.equal(c.d.querySelector('#final-ranking').classList.contains('hidden'),false);assert.match(c.d.querySelector('#final-ranking-list').textContent,/1位.*ホスト/);assert.match(c.d.querySelector('#final-ranking-list').textContent,/1位.*ゲスト/);}host.d.querySelector('#again').click();await wait(250);assert.equal(getPath(`rooms/${code}/phase`),'playing');assert.equal(getPath(`rooms/${code}/turn`),8);assert.equal(getPath(`rooms/${code}/extraRounds`),1);assert.equal(getPath(`rooms/${code}/roundStartIndex`),2);assert.equal(getPath(`rooms/${code}/roundStartTurn`),8);assert.match(host.d.querySelector('#game-players').textContent,/ゲスト.*1 pt/);assert.match(host.d.querySelector('#game-players').textContent,/ホスト.*1 pt/);
  host.dom.window.close();guest.dom.window.close();data={};subs=[];
 }
+checkpoint('section near line 373');
 // At a normal finish, only the GM chooses; another round keeps scores and
 // uses fresh IDs even when earlier passes consumed reserved turn numbers.
 {
@@ -388,6 +427,7 @@ for(const phase of ['lobby','playing','finished']){
  host.d.querySelector('#start').click();await wait(300);assert.equal(getPath(`rooms/${code}/phase`),'playing');assert.notEqual(getPath(`rooms/${code}/gameId`),game);assert.equal(getPath(`rooms/${code}/players/guest/score`),0);
  host.dom.window.close();guest.dom.window.close();data={};subs=[];
 }
+checkpoint('section near line 391');
 // If the host leaves while another lap is being prepared, the next host
 // sees the final screen again and can choose rather than losing the scores.
 {
@@ -396,6 +436,7 @@ for(const phase of ['lobby','playing','finished']){
  host.d.querySelector('#again').click();await wait();assert.equal(getPath(`rooms/${code}/phase`),'starting');disconnect(host);await wait(600);assert.equal(getPath(`rooms/${code}/host`),'guest');assert.equal(getPath(`rooms/${code}/phase`),'finished');release();await wait(150);
  guest.d.querySelector('#again').click();await wait(250);assert.equal(getPath(`rooms/${code}/phase`),'playing');assert.equal(getPath(`rooms/${code}/extraRounds`),1);guest.dom.window.close();third.dom.window.close();data={};subs=[];
 }
+checkpoint('section near line 399');
 // If the host disconnects during the pass overlay, the elected host resumes it.
 {
  const {host,guest,code}=await roomWithTwo();host.d.querySelector('#start').click();await wait();const game=getPath(`rooms/${code}/gameId`);
@@ -403,6 +444,7 @@ for(const phase of ['lobby','playing','finished']){
  guest.d.querySelector('#pass-topic').click();await wait();assert.equal(getPath(`claims/${code}/${game}/0/ended/reason`),'pass');disconnect(host);write(`claims/${code}/${game}/0/ended/at`,Date.now()-2200);notify([`claims/${code}/${game}/0`]);await wait(700);
  assert.equal(getPath(`rooms/${code}/host`),'guest');assert.equal(getPath(`rooms/${code}/turn`),8);assert.equal(getPath(`rooms/${code}/drawer`),'guest');guest.dom.window.close();data={};subs=[];
 }
+checkpoint('section near line 406');
 // An unfinished correct answer is discarded when the GM aborts the entire match.
 {
  const {host,guest,code}=await roomWithTwo();const third=makeClient('third');third.d.querySelector('#join-name').value='三人目';third.d.querySelector('#join-code').value=code;third.d.querySelector('#join').click();await wait();host.d.querySelector('#start').click();await wait();const game=getPath(`rooms/${code}/gameId`);
@@ -410,6 +452,7 @@ for(const phase of ['lobby','playing','finished']){
  host.d.querySelector('#gm-open').click();host.d.querySelector('#force-end').click();await wait();assert.equal(getPath(`rooms/${code}/phase`),'lobby');assert.equal(getPath(`rooms/${code}/players/guest/score`),0);
  host.dom.window.close();guest.dom.window.close();third.dom.window.close();data={};subs=[];
 }
+checkpoint('section near line 413');
 // English prompts display letter counts, accept normalized English phrases, and never tell Japanese-UI players to use hiragana.
 {
  const {host,guest,code}=await roomWithTwo();
@@ -428,6 +471,7 @@ for(const phase of ['lobby','playing','finished']){
  assert.equal(Object.values(getPath(`chats/${code}/${game}`)).at(-1).text,'●●●');
  host.dom.window.close();guest.dom.window.close();data={};subs=[];
 }
+checkpoint('section near line 431');
 // The host can end a no-limit turn with the whistle, without a correct answer.
 {
  const {host,guest,code}=await roomWithTwo();host.d.querySelector('#time-limit').value='0';host.d.querySelector('#start').click();await wait();const game=getPath(`rooms/${code}/gameId`);
@@ -435,6 +479,7 @@ for(const phase of ['lobby','playing','finished']){
  assert.equal(getPath(`claims/${code}/${game}/0`).ended.reason,'whistle');assert.match(guest.d.querySelector('#result').textContent,/終了/);
  host.dom.window.close();guest.dom.window.close();data={};subs=[];
 }
+checkpoint('section near line 438');
 // A returning participant keeps their score; a newcomer can play and will draw.
 {
  const {host,guest,code}=await roomWithTwo();host.d.querySelector('#time-limit').value='0';host.d.querySelector('#start').click();await wait();const game=getPath(`rooms/${code}/gameId`);
@@ -447,12 +492,14 @@ for(const phase of ['lobby','playing','finished']){
  write(`rooms/${code}/turnStartedAt`,Date.now()-4000);notify([`rooms/${code}/turnStartedAt`]);await wait();await sendChat(newcomer,getPath(`secrets/${code}/${game}/1`));assert.equal(getPath(`claims/${code}/${game}/1/slots/s0/uid`),'late');
  host.dom.window.close();returning.dom.window.close();newcomer.dom.window.close();data={};subs=[];
 }
+checkpoint('section near line 450');
 // A participant returning to their own still-existing abandoned room is not swept.
 {
  const {host,guest,code}=await roomWithTwo();const history=host.w.localStorage.getItem('oekaki-recent-rooms');disconnect(host);disconnect(guest);write(`rooms/${code}/lastOnline`,Date.now()-301000);
  const returning=makeClient('host',history);returning.d.querySelector('#join-name').value='ホスト';returning.d.querySelector('#join-code').value=code;returning.d.querySelector('#join').click();await wait(200);
  assert.ok(getPath(`rooms/${code}/online/host`));assert.notEqual(getPath(`rooms/${code}/phase`),'closing');returning.dom.window.close();data={};subs=[];
 }
+checkpoint('section near line 456');
 // If everyone vanishes, revisit on that browser after five minutes sweeps it.
 {
  const {host,guest,code}=await roomWithTwo();const history=host.w.localStorage.getItem('oekaki-recent-rooms'),game=getPath(`rooms/${code}/gameId`);write(`chats/${code}/${game}/dummy`,{text:'x'});disconnect(host);disconnect(guest);write(`rooms/${code}/lastOnline`,Date.now()-301000);
