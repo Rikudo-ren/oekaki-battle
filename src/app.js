@@ -37,6 +37,7 @@ function playerNameFor(id){const typed=$(id).value.trim();return setPlayerName(t
 function preferredLanguage(){try{const saved=localStorage.getItem(LANGUAGE_KEY);if(saved==='ja'||saved==='en')return saved;}catch{}return /^ja(?:-|$)/i.test((navigator.languages?.[0]||navigator.language||'').toLowerCase())?'ja':'en';}
 function topicSet(language=room?.language||'ja'){return language==='en'?(soloMode&&!soloAI?Object.keys(englishSoloAliases):englishTopics):topics;}
 function topicLength(word,language=room?.language||'ja'){return answerLength(word,language);}
+function cpuPrompt(language,randomize){return language==='en'?randomize(Object.keys(englishSoloAliases))[0]:cpuWord(randomize);}
 function interfaceLanguage(){return $('default-language')?.value||preferredLanguage();}
 function answerLanguageLabel(language=room?.language||'ja',locale=interfaceLanguage()){
  return locale==='en'?(language==='en'?'English':'Japanese'):(language==='en'?'英語':'ひらがな');
@@ -145,7 +146,7 @@ async function call(name,data){
       } catch(e){await transaction(`rooms/${data.code}`,current=>{if(current?.phase==='starting'&&current.host===user.uid)current.phase='lobby';return current;});if(e.code==='PERMISSION_DENIED'||e.message?.toLowerCase().includes('permission_denied'))throw Error('再スタートには最新のFirebaseルールの公開が必要です。');throw e;}
     }
     const schedule=Array.from({length:rounds},()=>order).flat();
-    const answers=shuffle(topicSet(locked.snapshot.val().language)).slice(0,8*rounds).map((word,i)=>soloMode&&!soloAI&&CPU_IDS.includes(schedule[i])?cpuWord(shuffle):word),matchId=randomId(20);
+    const answers=shuffle(topicSet(locked.snapshot.val().language)).slice(0,8*rounds).map((word,i)=>soloMode&&!soloAI&&CPU_IDS.includes(schedule[i])?cpuPrompt(locked.snapshot.val().language,shuffle):word),matchId=randomId(20);
     try{
       const language=locked.snapshot.val().language;
       await waitForWrites(answers.flatMap((answer,i)=>{const writes=[set(ref(db,`secrets/${data.code}/${gameId}/${i}`),answer),set(ref(db,`answerKeys/${data.code}/${gameId}/${i}`),normalizeAnswer(answer,language))];if(hintSeconds)writes.push(set(ref(db,`hints/${data.code}/${gameId}/${i}`),createHint(answer,shuffle,language)));return writes;}));
@@ -224,7 +225,7 @@ async function call(name,data){
     if(!locked.committed)throw Error('もう一周を開始できませんでした。');
     const state=locked.snapshot.val();if(state.phase==='finished')return;const base=state.nextTurnIndex;
     const plannedOrder=[...(state.order||[]).filter(uid=>state.players?.[uid]),...Object.keys(state.players||{}).filter(uid=>!(state.order||[]).includes(uid)).sort()];
-    const words=shuffle(topicSet(state.language)).slice(0,8).map((word,i)=>soloMode&&!soloAI&&CPU_IDS.includes(plannedOrder[i])?cpuWord(shuffle):word);
+    const words=shuffle(topicSet(state.language)).slice(0,8).map((word,i)=>soloMode&&!soloAI&&CPU_IDS.includes(plannedOrder[i])?cpuPrompt(state.language,shuffle):word);
     try{
       await waitForWrites(words.flatMap((word,i)=>{
         const writes=[set(ref(db,`secrets/${roomCode}/${gameId}/${base+i}`),word),set(ref(db,`answerKeys/${roomCode}/${gameId}/${base+i}`),normalizeAnswer(word,state.language))];
@@ -695,7 +696,9 @@ $('chat-form').onsubmit=e=>{e.preventDefault();if(chatSending)return;const sendT
 }).finally(()=>{if(chatSending===sendToken)chatSending=false;updateChatControls();});};
 function renderTiles(length,word,hint){
  const tiles=$('word-tiles'),chars=word?Array.from(room?.language==='en'?word.replace(/\s+/g,''):word):hintCharacters(length,hint);
- const label=word?(interfaceLanguage()==='en'?`Prompt: ${word}`:`お題 ${word}`):(interfaceLanguage()==='en'?`Prompt: ${length} letters${hint?', hint '+chars.map(c=>c||'blank').join(', '):''}`:`お題 ${length}文字${hint?'、ヒント '+chars.map(c=>c||'空欄').join('、'):''}`);
+ const locale=interfaceLanguage(),english=room?.language==='en';
+ const countLabel=english?(locale==='en'?`${length} English letters`:`英語 ${length}文字`):(locale==='en'?`${length} Japanese characters`:`${length}文字`);
+ const label=word?(locale==='en'?`Prompt: ${word}`:`お題 ${word}`):(locale==='en'?`Prompt: ${countLabel}${hint?', hint '+chars.map(c=>c||'blank').join(', '):''}`:`お題 ${countLabel}${hint?'、ヒント '+chars.map(c=>c||'空欄').join('、'):''}`);
  if(tiles.getAttribute('aria-label')===label&&tiles.childElementCount===length)return;
  tiles.setAttribute('aria-label',label);
  tiles.replaceChildren(...Array.from({length},(_,i)=>{const char=chars[i]||'',tile=document.createElement('span');tile.className='word-tile'+(!char?' empty':!word?' hint':'');tile.textContent=char||'？';tile.setAttribute('aria-hidden','true');return tile;}));
@@ -750,7 +753,7 @@ function render(){
   if(chatTurnKey!==key){chatTurnKey=key;$('chat-input').value='';chatSending=false;}
  }
  const englishUI=interfaceLanguage()==='en';const host=room.host===user.uid, lobby=room.phase==='lobby'||(room.phase==='starting'&&room.startOrigin!=='round'), finished=room.phase==='finished', between=room.phase==='roundEnd'||(room.phase==='starting'&&room.startOrigin==='round'), claim=claims[room.turn], ended=room.phase==='playing'&&!!claim?.ended, revealed=ended&&resultReady(claim,Date.now()+serverOffset), playing=room.phase==='playing'&&!ended, drawer=room.drawer===user.uid, entries=correctEntries(claim);
- const passed=ended&&claim.ended.reason==='pass',skipped=ended&&claim.ended.reason==='skip',now=Date.now()+serverOffset,scene=ended&&!passed&&!skipped?resultScene(claim,now):null,sceneKey=`${code}:${room.gameId}:${room.matchId}:${room.turn}`;presentationKey=ended&&!passed&&!skipped?`${sceneKey}:${scene}`:'';const wordVisible=!lobby&&!finished&&!between&&!passed&&Number.isInteger(room.lengths?.[room.turn]);show('word-count',wordVisible);if(wordVisible)$('word-count').textContent=interfaceLanguage()==='en'?`${room.lengths[room.turn]} letters`:`${room.lengths[room.turn]}文字`;const currentHintKey=`${code}:${room.gameId}:${room.matchId}:${room.turn}`;show('hint-state',playing&&!drawer&&hintKey===currentHintKey);if(hintNoticeKey!==currentHintKey||!playing||drawer)show('hint-notice',false);const showEnd=ended&&!skipped&&(passed||scene==='end');show('round-end',showEnd);$('round-end').classList.toggle('is-pass',passed);$('round-end-title').textContent=passed?'パス！':'終了！';$('round-end-label').textContent=passed?'NEW TOPIC':'ROUND END';$('round-end-message').textContent=englishUI?(passed?'Changing the prompt!':({full:'All correct-answer slots are filled!',time:'Time is up!',skip:'The drawer left the game.',whistle:'The host ended the turn.'})[claim?.ended?.reason]||'Drawing stopped!'):(passed?'お題をチェンジ！':({full:'正解枠がすべて埋まりました！',time:'時間切れ！',skip:'出題者が離席しました',whistle:'GMがターンを終了しました'})[claim?.ended?.reason]||'おえかきストップ！');
+ const passed=ended&&claim.ended.reason==='pass',skipped=ended&&claim.ended.reason==='skip',now=Date.now()+serverOffset,scene=ended&&!passed&&!skipped?resultScene(claim,now):null,sceneKey=`${code}:${room.gameId}:${room.matchId}:${room.turn}`;presentationKey=ended&&!passed&&!skipped?`${sceneKey}:${scene}`:'';const wordVisible=!lobby&&!finished&&!between&&!passed&&Number.isInteger(room.lengths?.[room.turn]);show('word-count',wordVisible);if(wordVisible){const count=room.lengths[room.turn];$('word-count').textContent=room.language==='en'?(interfaceLanguage()==='en'?`${count} letters`:`英語 ${count}文字`):(interfaceLanguage()==='en'?`${count} characters`:`${count}文字`);}const currentHintKey=`${code}:${room.gameId}:${room.matchId}:${room.turn}`;show('hint-state',playing&&!drawer&&hintKey===currentHintKey);if(hintNoticeKey!==currentHintKey||!playing||drawer)show('hint-notice',false);const showEnd=ended&&!skipped&&(passed||scene==='end');show('round-end',showEnd);$('round-end').classList.toggle('is-pass',passed);$('round-end-title').textContent=passed?'パス！':'終了！';$('round-end-label').textContent=passed?'NEW TOPIC':'ROUND END';$('round-end-message').textContent=englishUI?(passed?'Changing the prompt!':({full:'All correct-answer slots are filled!',time:'Time is up!',skip:'The drawer left the game.',whistle:'The host ended the turn.'})[claim?.ended?.reason]||'Drawing stopped!'):(passed?'お題をチェンジ！':({full:'正解枠がすべて埋まりました！',time:'時間切れ！',skip:'出題者が離席しました',whistle:'GMがターンを終了しました'})[claim?.ended?.reason]||'おえかきストップ！');
  if(showEnd&&!passed&&(room.maxCorrect||0)>1&&entries.length){const reason=claim.ended.reason==='full'?'':`${$('round-end-message').textContent} `;$('round-end-message').textContent=englishUI?`${reason}${entries.map(entry=>displayPlayerName(entry.uid,room.players?.[entry.uid]?.name)).join(', ')} guessed correctly!`:`${reason}${entries.map(entry=>`${displayPlayerName(entry.uid,room.players?.[entry.uid]?.name)}さん`).join('、')} 正解！`; }
  if(showEnd&&endSceneKey!==sceneKey){endSceneKey=sceneKey;$('round-end').style.setProperty('--scene-offset',`${-Math.max(0,now-claim.ended.at)}ms`);}if(!showEnd)endSceneKey='';
  const showAnswer=ended&&!passed&&!skipped&&scene==='answer';show('answer-scene',showAnswer);
