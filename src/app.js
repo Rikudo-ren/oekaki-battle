@@ -9,6 +9,7 @@ import { remainingMs, awardForClaim, timeBand } from './timing.mjs';
 import { scoreDeltas, scoresForRoom, ranking } from './scoring.mjs';
 import { topics } from './topics.mjs';
 import { englishTopics, englishSoloAliases } from './topics-en.mjs';
+import { normalizeAnswer, answerLength, isValidAnswer } from './answers.mjs';
 import { applyLocale, translateText } from './i18n.mjs';
 import { createHint, hintCharacters } from './hints.mjs';
 import { unlockAudio, playSound, playWhistle, soundEnabled, setSoundEnabled, musicEnabled, setMusicEnabled, setMusicScene } from './audio.mjs';
@@ -35,8 +36,11 @@ function setPlayerName(value){const name=String(value||'').trim().slice(0,12);tr
 function playerNameFor(id){const typed=$(id).value.trim();return setPlayerName(typed||'Unknown');}
 function preferredLanguage(){try{const saved=localStorage.getItem(LANGUAGE_KEY);if(saved==='ja'||saved==='en')return saved;}catch{}return /^ja(?:-|$)/i.test((navigator.languages?.[0]||navigator.language||'').toLowerCase())?'ja':'en';}
 function topicSet(language=room?.language||'ja'){return language==='en'?(soloMode&&!soloAI?Object.keys(englishSoloAliases):englishTopics):topics;}
-function topicLength(word,language=room?.language||'ja'){return Array.from(language==='en'?word.replace(/\s+/g,''):word).length;}
+function topicLength(word,language=room?.language||'ja'){return answerLength(word,language);}
 function interfaceLanguage(){return $('default-language')?.value||preferredLanguage();}
+function answerLanguageLabel(language=room?.language||'ja',locale=interfaceLanguage()){
+ return locale==='en'?(language==='en'?'English':'Japanese'):(language==='en'?'英語':'ひらがな');
+}
 const CPU_IDS=['cpu-1','cpu-2','cpu-3'];
 function displayPlayerName(uid,name){if(soloMode&&soloAI&&uid===AI_BOT)return interfaceLanguage()==='en'?'AI':'あい AI';if(soloMode&&CPU_IDS.includes(uid))return interfaceLanguage()==='en'?`CPU ${CPU_IDS.indexOf(uid)+1}`:['もも','そら','まる'][CPU_IDS.indexOf(uid)]+' CPU';return name|| (interfaceLanguage()==='en'?'Unknown':'だれか');}
 let soloMode=false, savedUser=null, savedDb=null, botTurnKey='', botPlan=[], botDrawn=0, botWord='', botLoading=false, botWriting=false;
@@ -143,7 +147,8 @@ async function call(name,data){
     const schedule=Array.from({length:rounds},()=>order).flat();
     const answers=shuffle(topicSet(locked.snapshot.val().language)).slice(0,8*rounds).map((word,i)=>soloMode&&!soloAI&&CPU_IDS.includes(schedule[i])?cpuWord(shuffle):word),matchId=randomId(20);
     try{
-      await waitForWrites(answers.flatMap((answer,i)=>{const writes=[set(ref(db,`secrets/${data.code}/${gameId}/${i}`),answer)];if(hintSeconds)writes.push(set(ref(db,`hints/${data.code}/${gameId}/${i}`),createHint(answer,shuffle,locked.snapshot.val().language)));return writes;}));
+      const language=locked.snapshot.val().language;
+      await waitForWrites(answers.flatMap((answer,i)=>{const writes=[set(ref(db,`secrets/${data.code}/${gameId}/${i}`),answer),set(ref(db,`answerKeys/${data.code}/${gameId}/${i}`),normalizeAnswer(answer,language))];if(hintSeconds)writes.push(set(ref(db,`hints/${data.code}/${gameId}/${i}`),createHint(answer,shuffle,language)));return writes;}));
       const started=await transaction(`rooms/${data.code}`,current=>{
         if(!current||current.host!==user.uid||current.phase!=='starting'||current.gameId!==gameId)return;
         Object.values(current.players||{}).forEach(player=>{player.score=0;});
@@ -159,9 +164,8 @@ async function call(name,data){
     if(!word)throw Error('お題が見つかりません。');return {word,turn};
   }
   if(name==='submitAnswer'){
-    let answer=String(data.answer||'').trim().normalize('NFKC');
-    if(room?.language==='en'){answer=answer.toLowerCase().replace(/\s+/g,'');if(!/^[a-z]+$/.test(answer))throw Error('Please answer using English letters.');}
-    else if(!/^[\u3041-\u3096ー]+$/.test(answer))throw Error('答えはひらがなで入力してください。');
+    const language=room?.language||'ja',answer=normalizeAnswer(data.answer,language);
+    if(!isValidAnswer(answer,language))throw Error(language==='en'?'答えは英語のアルファベットで入力してください。':'答えはひらがなで入力してください。');
     const turn=room.turn,gameId=room.gameId,startedAt=turnStart(room),duration=room.timeLimit,limit=room.maxCorrect;
     if(countdownRemaining(room,Date.now()+serverOffset)>0)throw Error('スタートを待ってね。');
     if(duration>0&&remainingMs(startedAt,duration,Date.now()+serverOffset)===0)throw Error('時間切れです。結果を待ってね。');
@@ -223,7 +227,7 @@ async function call(name,data){
     const words=shuffle(topicSet(state.language)).slice(0,8).map((word,i)=>soloMode&&!soloAI&&CPU_IDS.includes(plannedOrder[i])?cpuWord(shuffle):word);
     try{
       await waitForWrites(words.flatMap((word,i)=>{
-        const writes=[set(ref(db,`secrets/${roomCode}/${gameId}/${base+i}`),word)];
+        const writes=[set(ref(db,`secrets/${roomCode}/${gameId}/${base+i}`),word),set(ref(db,`answerKeys/${roomCode}/${gameId}/${base+i}`),normalizeAnswer(word,state.language))];
         if(state.hintSeconds)writes.push(set(ref(db,`hints/${roomCode}/${gameId}/${base+i}`),createHint(word,shuffle,state.language)));
         return writes;
       }));
@@ -287,7 +291,7 @@ function saveKnownRooms(codes){try{localStorage.setItem(ROOM_HISTORY_KEY,JSON.st
 function rememberRoom(roomCode){saveKnownRooms([...knownRooms().filter(c=>c!==roomCode),roomCode]);}
 function forgetRoom(roomCode){saveKnownRooms(knownRooms().filter(c=>c!==roomCode));}
 async function clearGameData(roomCode,gameId){
-  await waitForWrites(['secrets','claims','drawings','chats','hints','verified','chatGuard','passCandidates'].map(root=>set(ref(db,`${root}/${roomCode}/${gameId}`),null)));
+  await waitForWrites(['secrets','answerKeys','claims','drawings','chats','hints','verified','chatGuard','passCandidates'].map(root=>set(ref(db,`${root}/${roomCode}/${gameId}`),null)));
 }
 async function cleanupRoom(roomCode,gameId){
   // The room is locked in closing state first; nobody can join during cleanup.
@@ -382,7 +386,7 @@ $('default-language').value=preferredLanguage();
 applyLocale($('default-language').value);
 $('default-language').onchange=()=>{try{localStorage.setItem(LANGUAGE_KEY,$('default-language').value);}catch{}applyLocale($('default-language').value);if(room)render();};
 $('room-language').value=preferredLanguage();
-$('room-language').onchange=()=>{if(!room||room.host!==user?.uid||room.phase!=='lobby')return;void transaction(`rooms/${code}`,current=>{if(!current||current.host!==user.uid||current.phase!=='lobby')return;current.language=$('room-language').value;return current;}).catch(e=>toast(friendly(e)));};
+$('room-language').onchange=()=>{updateHintSetting();if(!room||room.host!==user?.uid||room.phase!=='lobby')return;void transaction(`rooms/${code}`,current=>{if(!current||current.host!==user.uid||current.phase!=='lobby')return;current.language=$('room-language').value;return current;}).catch(e=>toast(friendly(e)));};
 $('settings-open').onclick=()=>{const dialog=$('settings-dialog');if(typeof dialog.showModal==='function')dialog.showModal();else dialog.setAttribute('open','');};
 $('settings-close').onclick=()=>{const dialog=$('settings-dialog');if(typeof dialog.close==='function')dialog.close();else dialog.removeAttribute('open');};
 function closeChat(){document.body.classList.remove('chat-open');$('chat-expand').setAttribute('aria-expanded','false');$('chat-expand').textContent='ひらく ↗';}
@@ -395,7 +399,8 @@ document.addEventListener('keydown',e=>{if(e.key==='Escape'&&document.body.class
 $('chat-expand').onclick=()=>{const open=!document.body.classList.contains('chat-open');document.body.classList.toggle('chat-open',open);$('chat-expand').setAttribute('aria-expanded',String(open));$('chat-expand').textContent=open?'とじる ✕':'ひらく ↗';if(open)$('chat-messages').scrollTop=$('chat-messages').scrollHeight;};
 function selectedTimeLimit(){return $('time-limit').value==='custom'?($('custom-time').value.trim()?Number($('custom-time').value):NaN):Number($('time-limit').value);}
 function updateHintSetting(){
- const host=room?.host===user?.uid,limit=selectedTimeLimit(),timed=limit>0,custom=$('time-limit').value==='custom';
+ const host=room?.host===user?.uid,limit=selectedTimeLimit(),timed=limit>0,custom=$('time-limit').value==='custom',englishTopics=$('room-language').value==='en';
+ setText('hint-description',interfaceLanguage()==='en'?(englishTopics?'Reveal one letter for 2–4 letters, two for 5 or more':'Reveal one letter for 2–4 characters, two for 5–6'):(englishTopics?'2〜4文字は1つ、5文字以上は2つ公開':'2〜4文字は1つ、5〜6文字は2つ公開'));
  $('hint-seconds').disabled=!host||!timed;$('max-correct').disabled=!host;$('custom-time').disabled=!host;
  show('custom-time-wrap',custom);show('time-points',timed);show('flat-points-wrap',!timed);
  for(const [id] of pointFields)$(id).disabled=!host;
@@ -594,8 +599,8 @@ function updateChatControls(){
  // summon a software keyboard or steal focus from any existing control.
  if(wasDisabled&&!input.disabled&&playing&&document.body.classList.contains('screen-game')&&document.activeElement===document.body&&!document.querySelector('dialog[open]')&&window.matchMedia?.('(min-width: 701px) and (hover: hover) and (pointer: fine)').matches)input.focus({preventScroll:true});
  const answered=playing&&correctEntries(claim).some(entry=>entry.uid===user.uid),drawer=playing&&room.drawer===user.uid;
- input.placeholder=waiting?(claim?.ended?(en?'Wait for the reveal':'結果発表を待ってね'):(en?'Waiting for the start':'スタートを待ってね')):playing&&!claim?.ended&&!drawer?(answered?(en?'Guessed — chat here':'正解済み・メッセージを入力'):(en?`Type your guess in ${room.language==='en'?'English':'Japanese'}`:'答えはひらがなで入力')):(en?'Type a message':'メッセージを入力');
- setText('chat-context',en?(waiting?'Resuming shortly':playing&&!claim?.ended?(drawer?'The drawer cannot send the prompt':answered?'Guessed — chat is open':`Enter your ${room.language==='en'?'English':'Japanese'} guess`):'You can send a message'):(waiting?'まもなく再開':playing&&!claim?.ended?(drawer?'お題は送れません':answered?'正解済み・会話OK':'答えはひらがなで'):'メッセージを送れます'));
+ input.placeholder=waiting?(claim?.ended?(en?'Wait for the reveal':'結果発表を待ってね'):(en?'Waiting for the start':'スタートを待ってね')):playing&&!claim?.ended&&!drawer?(answered?(en?'Guessed — chat here':'正解済み・メッセージを入力'):(en?`Type your guess in ${answerLanguageLabel()}`:`答えは${answerLanguageLabel()}で入力`)):(en?'Type a message':'メッセージを入力');
+ setText('chat-context',en?(waiting?'Resuming shortly':playing&&!claim?.ended?(drawer?'The drawer cannot send the prompt':answered?'Guessed — chat is open':`Enter your ${answerLanguageLabel()} guess`):'You can send a message'):(waiting?'まもなく再開':playing&&!claim?.ended?(drawer?'お題は送れません':answered?'正解済み・会話OK':`答えは${answerLanguageLabel()}で`):'メッセージを送れます'));
 }
 // Typing anywhere on the play screen starts a chat message, without stealing
 // shortcuts, form controls, dialog input, or the native IME composition.
@@ -636,21 +641,21 @@ function maybePrimeChatGuard(){
 // Send the safe, turn-bound candidate and answer verification concurrently.
 // The server accepts an ordinary message only when it is not the answer. The
 // sender sees a neutral pending bubble until acceptance, never a raw answer.
-async function sendFastGuess({roomCode,gameId,matchId,turn,text,message,currentDb,uid}){
+async function sendFastGuess({roomCode,gameId,matchId,turn,answerKey,message,currentDb,uid}){
  const chatRef=push(ref(currentDb,`chats/${roomCode}/${gameId}`)),key=chatRef.key||String(chatRef.path||chatRef).split('/').pop();
  const pending={...message,text:'送信中…',at:Date.now()};pendingChats[key]=pending;renderChat(chatMessages);
  const verifyPath=`verified/${roomCode}/${gameId}/${turn}/${uid}`;
- const verification=set(ref(currentDb,verifyPath),text).then(()=>true,()=>false);
+ const verification=set(ref(currentDb,verifyPath),answerKey).then(()=>true,()=>false);
  try{
   try{await set(chatRef,message);return;}
   catch(error){
    if(!(error.code==='PERMISSION_DENIED'||error.message?.toLowerCase().includes('permission_denied')))throw error;
    let verified=await verification;
    // An earlier correct guess (possibly from another tab) is immutable.
-   if(!verified)verified=(await get(ref(currentDb,verifyPath))).val()===text;
+   if(!verified)verified=(await get(ref(currentDb,verifyPath))).val()===answerKey;
    if(!verified)throw error;
    if(db!==currentDb||code!==roomCode||room?.gameId!==gameId||room?.matchId!==matchId||room?.turn!==turn||room.phase!=='playing')throw Error('ターンが切り替わりました。もう一度送ってね。');
-   const result=await call('submitAnswer',{code:roomCode,answer:text,alreadyVerified:true});
+   const result=await call('submitAnswer',{code:roomCode,answer:answerKey,alreadyVerified:true});
    if(!result.correct)throw Error('ターンが終了しました。');
    await set(chatRef,{...message,text:'●●●',kind:'correct'});
    toast('正解！発表まで答えは伏字になります。');
@@ -669,15 +674,15 @@ $('chat-form').onsubmit=e=>{e.preventDefault();if(chatSending)return;const sendT
   try{await ensureChatGuard(roomCode,gameId,matchId,turn,uid,currentDb);}
   catch(e){if(e.code==='PERMISSION_DENIED'||e.message?.toLowerCase().includes('permission_denied'))throw Error('安全なチャットに必要なFirebaseルールを確認できません。');throw e;}
   if(db!==currentDb||user?.uid!==uid||code!==roomCode||room?.gameId!==gameId||room?.matchId!==matchId||room.phase!=='playing'||room.turn!==turn||claims[turn]?.ended||turnExpired())throw Error('ターンが切り替わりました。もう一度送ってね。');
-  const normalized=text.normalize('NFKC'),guess=room.language==='en'?normalized.toLowerCase().replace(/\s+/g,''):normalized;
+  const normalized=text.normalize('NFKC'),answerKey=normalizeAnswer(normalized,room.language);
   if(room.drawer===user.uid){
    const key=`${roomCode}:${gameId}:${room?.matchId}:${turn}`;
    if(wordKey!==key||!drawerWord)throw Error('お題を確認中です。少し待ってね。');
-   if(guess===drawerWord.toLowerCase())throw Error('描く人はお題をチャットに送れません。');
+   if(answerKey===normalizeAnswer(drawerWord,room.language))throw Error('描く人はお題をチャットに送れません。');
   }else if(room.language==='en'?/^[a-z\s]+$/i.test(normalized):/^[\u3041-\u3096ー]+$/.test(normalized)){
-   const answer=room.language==='en'?normalized.toLowerCase().replace(/\s+/g,''):normalized;
-   if(!soloMode){await sendFastGuess({roomCode,gameId,matchId,turn,text:answer,message:{...message,text:answer,turn},currentDb,uid});if(db===currentDb&&code===roomCode&&room?.gameId===gameId&&chatTurnKey===draftTurnKey&&input.value.trim()===text)input.value='';return;}
-   const result=await call('submitAnswer',{code:roomCode,answer});
+   const displayGuess=room.language==='en'?normalized.trim().toLowerCase().replace(/\s+/g,' '):normalized;
+   if(!soloMode){await sendFastGuess({roomCode,gameId,matchId,turn,answerKey,message:{...message,text:displayGuess,turn},currentDb,uid});if(db===currentDb&&code===roomCode&&room?.gameId===gameId&&chatTurnKey===draftTurnKey&&input.value.trim()===text)input.value='';return;}
+   const result=await call('submitAnswer',{code:roomCode,answer:answerKey});
    if(result.verified){if(!result.correct)throw Error('ターンが終了しました。');message={...message,text:'●●●',kind:'correct',turn};toast('正解！発表まで答えは伏字になります。');}
    else if(result.ended)throw Error('ターンが終了しました。');
   }
@@ -767,12 +772,12 @@ function render(){
  show('tools',playing&&drawer);show('gm-open',host&&!lobby&&!between);show('whistle',playing&&host);$('pass-topic').disabled=!playing||!drawer||entries.length>0||turnExpired()||!drawerWord;show('result',!playing&&!skipped&&!between);show('next',false);
  renderAnswerSlots(sceneKey,entries.length,room.maxCorrect||0);
  const viewing=playing&&!drawer,answered=entries.some(entry=>entry.uid===user.uid),guide=finished||(ended&&!skipped)||viewing;
- show('compact-role',playing);$('compact-role').classList.toggle('is-drawing',playing&&drawer);$('compact-role').classList.toggle('is-answered',viewing&&answered);setText('compact-role',drawer?'✎ あなたが描く':answered?'✓ 正解済み':'💡 答える番');show('turn-role',playing);$('turn-role').classList.toggle('is-drawing',playing&&drawer);$('turn-role').classList.toggle('is-answering',viewing);$('turn-role').classList.toggle('is-answered',viewing&&answered);$('game-stage').classList.toggle('is-my-turn',playing&&drawer);$('game-stage').classList.toggle('is-between-rounds',between);setText('turn-role-icon',drawer?'✎':answered?'✓':'💡');setText('turn-role-title',drawer?'あなたが描く番！':answered?'正解！待機中':'あなたは答える番');setText('turn-role-detail',interfaceLanguage()==='en'?(drawer?'Draw the prompt':answered?'Waiting for the other guesses':`Look at the drawing and guess in ${room.language==='en'?'English':'Japanese'}`):drawer?'お題を絵で伝えよう':answered?'みんなの回答を待とう':'絵を見てひらがなで答えよう');
+ show('compact-role',playing);$('compact-role').classList.toggle('is-drawing',playing&&drawer);$('compact-role').classList.toggle('is-answered',viewing&&answered);setText('compact-role',drawer?'✎ あなたが描く':answered?'✓ 正解済み':'💡 答える番');show('turn-role',playing);$('turn-role').classList.toggle('is-drawing',playing&&drawer);$('turn-role').classList.toggle('is-answering',viewing);$('turn-role').classList.toggle('is-answered',viewing&&answered);$('game-stage').classList.toggle('is-my-turn',playing&&drawer);$('game-stage').classList.toggle('is-between-rounds',between);setText('turn-role-icon',drawer?'✎':answered?'✓':'💡');setText('turn-role-title',drawer?'あなたが描く番！':answered?'正解！待機中':'あなたは答える番');setText('turn-role-detail',interfaceLanguage()==='en'?(drawer?'Draw the prompt':answered?'Waiting for the other guesses':`Look at the drawing and guess in ${answerLanguageLabel(room.language,'en')}`):drawer?'お題を絵で伝えよう':answered?'みんなの回答を待とう':`絵を見て${answerLanguageLabel(room.language,'ja')}で答えよう`);
  show('turn-guide',guide);
  $('turn-guide').classList.toggle('is-finished',finished);$('turn-guide').classList.toggle('is-answered',viewing&&answered);
  $('guide-kicker').textContent=finished?'NEXT STEP':ended?'ROUND RESULT':'YOUR ROLE';
  $('guide-title').textContent=englishUI?(finished?'What next?':ended?'Check the answer':answered?'Correct!':'Look and guess'):(finished?'次はどうする？':ended?'答えを確認しよう':answered?'正解！':'絵を見て答えよう');
- $('guide-description').textContent=englishUI?(finished?'Review the final standings':ended?'The answer will be revealed shortly':answered?'Waiting for the other guesses':`When you know it, type your ${room.language==='en'?'English':'Japanese'} guess in chat.`):(finished?'最終ランキングを確認しよう':ended?'答えを確認しよう！':answered?'ほかの人の回答を待とう。':'わかったら、チャットにひらがなで答えてね。');
+ $('guide-description').textContent=englishUI?(finished?'Review the final standings':ended?'The answer will be revealed shortly':answered?'Waiting for the other guesses':`When you know it, type your ${answerLanguageLabel(room.language,'en')} guess in chat.`):(finished?'最終ランキングを確認しよう':ended?'答えを確認しよう！':answered?'ほかの人の回答を待とう。':`わかったら、チャットに${answerLanguageLabel(room.language,'ja')}で答えてね。`);
  $('guide-note').textContent=englishUI?(finished?(host?'Lobby: change rules and play again':'Please wait here'):ended?'Moving to the next turn soon':answered?'You can chat while you wait':'Correct answers stay hidden until revealed'):(finished?(host?'ロビー：ルールを変更して再開':'そのまま待ってね'):ended?'まもなく次のターンへ進みます':answered?'メッセージで会話もできます':'正解は発表まで伏字になります');
 
  canvas.setAttribute('aria-label',drawer&&playing?'お絵かきキャンバス：あなたが描く番です':'お絵かきキャンバス：描かれた絵');setText('canvas-placeholder',drawer&&playing?'ここに絵を描こう！ ✎':'ここに絵が描かれるよ ✎');
@@ -792,7 +797,7 @@ function render(){
     $('result').textContent=timeoutWord?(englishUI?`The answer is “${timeoutWord}”! ${awards|| (entries.length?'Someone guessed correctly!':'No one guessed correctly.')}`:`答えは「${timeoutWord}」！ ${awards||(entries.length?'正解者がいました！':'正解者はいませんでした。')}`):(englishUI?'Checking the answer…':'答えを確認中…');
    }
  }
- else {const drawerName=displayPlayerName(room.drawer,room.players[room.drawer]?.name);$('prompt').textContent=englishUI?(drawer?'Prompt':'What is the prompt?'):(drawer?'お題':'お題は？');$('game-hint').textContent=englishUI?(drawer?'Your turn! Draw the prompt.':`${drawerName} is drawing! Type your guess in ${room.language==='en'?'English':'Japanese'} in the chat.`):(drawer?'あなたの番！お題の絵を描こう。':`${drawerName} さんがおえかき中！答えはチャットにひらがなで入力してね。`);
+ else {const drawerName=displayPlayerName(room.drawer,room.players[room.drawer]?.name);$('prompt').textContent=englishUI?(drawer?'Prompt':'What is the prompt?'):(drawer?'お題':'お題は？');$('game-hint').textContent=englishUI?(drawer?'Your turn! Draw the prompt.':`${drawerName} is drawing! Type your guess in ${answerLanguageLabel(room.language,'en')} in the chat.`):(drawer?'あなたの番！お題の絵を描こう。':`${drawerName} さんがおえかき中！答えはチャットに${answerLanguageLabel(room.language,'ja')}で入力してね。`);
  const length=room.lengths[room.turn],key=`${code}:${room.gameId}:${room.matchId}:${room.turn}`;
  if(!drawer&&room.timeLimit&&room.hintSeconds)$('game-hint').textContent+=hintKey===key?(englishUI?' 💡 Letter hint revealed!':' 💡 文字ヒント公開！'):(englishUI?` Letter hint in ${room.hintSeconds} seconds!`:` 残り${room.hintSeconds}秒で文字ヒント！`);
  if(!drawer&&Array.isArray(room.schedule)&&!room.schedule.includes(user.uid))$('game-hint').textContent+=englishUI?' Late joiner! You will draw near the end.':' 途中参加！描く順番は後ろに追加されます。';
@@ -901,7 +906,7 @@ function updateTimer(){
  const now=Date.now()+serverOffset,turn=room.turn,roomCode=code,gameId=room.gameId,key=`${roomCode}:${gameId}:${room?.matchId}:${turn}`,claim=claims[turn],remaining=countdownRemaining(room,now);
  if(!claim?.ended&&remaining!==null&&remaining>0){
   const value=Math.ceil(remaining/1000),drawerName=room.players?.[room.drawer]?.name||'だれか';
-  setText('countdown-role',interfaceLanguage()==='en'?(room.drawer===user.uid?'Your turn to draw!':`${drawerName} is drawing. Type your guess in chat!`):(room.drawer===user.uid?'あなたが描く番！':`${drawerName}さんが描くよ。ひらがなで答えよう！`));
+  setText('countdown-role',interfaceLanguage()==='en'?(room.drawer===user.uid?'Your turn to draw!':`${drawerName} is drawing. Type your ${answerLanguageLabel(room.language,'en')} guess in chat!`):(room.drawer===user.uid?'あなたが描く番！':`${drawerName}さんが描くよ。${answerLanguageLabel(room.language,'ja')}で答えよう！`));
   if(countdownKey!==key||countdownValue!==value){countdownKey=key;countdownValue=value;$('countdown-number').textContent=value;$('countdown-number').classList.remove('pulse');void $('countdown-number').offsetWidth;$('countdown-number').classList.add('pulse');playSound('tick');}
   show('countdown',true);
   $('countdown').classList.remove('is-go');
@@ -948,13 +953,14 @@ function maybeAdvancePass(){
  if(!Number.isInteger(next))return;
  passAdvancePending=key;
  (async()=>{
-  const word=(await get(ref(db,`passCandidates/${roomCode}/${gameId}/${turn}`))).val();
+  const word=(await get(ref(db,`passCandidates/${roomCode}/${gameId}/${turn}`))).val(),language=room?.language||'ja';
   if(typeof word!=='string')throw Error('新しいお題を準備できませんでした。');
-  await set(ref(db,`secrets/${roomCode}/${gameId}/${next}`),word);
-  if(room?.hintSeconds)await set(ref(db,`hints/${roomCode}/${gameId}/${next}`),createHint(word,shuffle,room?.language||'ja'));
+  const writes=[set(ref(db,`secrets/${roomCode}/${gameId}/${next}`),word),set(ref(db,`answerKeys/${roomCode}/${gameId}/${next}`),normalizeAnswer(word,language))];
+  if(room?.hintSeconds)writes.push(set(ref(db,`hints/${roomCode}/${gameId}/${next}`),createHint(word,shuffle,language)));
+  await waitForWrites(writes);
   await transaction(`rooms/${roomCode}`,current=>{
     if(!current||current.host!==user.uid||current.phase!=='playing'||current.gameId!==gameId||current.turn!==turn||current.nextTurnIndex!==next)return;
-    current.lengths[next]=topicLength(word,room?.language||'ja');current.turn=next;current.nextTurnIndex=next+1;current.turnIds={...(current.turnIds||{}),[current.scheduleIndex??turn]:next};return current;
+    current.lengths[next]=topicLength(word,language);current.turn=next;current.nextTurnIndex=next+1;current.turnIds={...(current.turnIds||{}),[current.scheduleIndex??turn]:next};return current;
   });
  })().catch(e=>{console.error('パス後のお題を再試行します',e);}).finally(()=>{if(passAdvancePending===key)passAdvancePending='';passRetryAt=Date.now()+1000;});
 }
@@ -983,15 +989,15 @@ async function recordBotCorrect(bot,key,roomCode,gameId,turn,start,duration,limi
 async function aiGuess(bot,key,roomCode,gameId,turn,start,duration,limit,currentDb){
  bot.busy=true;bot.attempts++;const controller=new AbortController();aiAbort=controller;
  try{
-  const length=room.lengths[turn],image=aiCanvasImage();
-  const result=await aiRequest(soloAI,'guess',{length,image},controller.signal);
+  const length=room.lengths[turn],language=room.language||'ja',image=aiCanvasImage();
+  const result=await aiRequest(soloAI,'guess',{length,image,language},controller.signal);
   if(!soloTurnIsCurrent(key)||db!==currentDb||turnExpired())return;
   setAiStatus('AIが回答しました。');
-  const guess=parseAiGuess(result.text,length);
+  const guess=parseAiGuess(result.text,length,language);
   if(guess){
    const answer=(await get(ref(currentDb,`secrets/${roomCode}/${gameId}/${turn}`))).val();
    if(!soloTurnIsCurrent(key)||db!==currentDb||turnExpired())return;
-   if(guess===answer){bot.done=true;await recordBotCorrect(bot,key,roomCode,gameId,turn,start,duration,limit,currentDb);return;}
+   if(guess===normalizeAnswer(answer,language)){bot.done=true;await recordBotCorrect(bot,key,roomCode,gameId,turn,start,duration,limit,currentDb);return;}
    if(guess!==bot.lastGuess){bot.lastGuess=guess;await set(push(ref(currentDb,`chats/${roomCode}/${gameId}`)),{uid:bot.uid,name:room.players[bot.uid]?.name||'AI',text:guess,at:serverTimestamp()});}
   }
   if(bot.attempts>=2)bot.done=true;else bot.at=Date.now()+serverOffset-start+7000;
@@ -1011,7 +1017,7 @@ function maybeRunSoloBots(){
  if(CPU_IDS.includes(room.drawer)&&!botWord&&!botLoading){botLoading=true;get(ref(db,`secrets/${roomCode}/${gameId}/${turn}`)).then(snap=>{if(soloTurnIsCurrent(key))botWord=snap.val()||'';}).finally(()=>{if(botTurnKey===key)botLoading=false;});}
  if(room.drawer===AI_BOT&&soloAI&&botWord&&!aiDraw){
   const controller=new AbortController(),state={pending:true,drawing:null,controller};aiDraw=state;aiAbort=controller;setAiStatus('AIに絵の生成を依頼しています…');
-  aiRequest(soloAI,'draw',{word:botWord},controller.signal).then(result=>{
+  aiRequest(soloAI,'draw',{word:botWord,language:room.language||'ja'},controller.signal).then(result=>{
    if(!soloTurnIsCurrent(key)||aiDraw!==state||!state.pending||controller.signal.aborted)return;
    const drawing=parseAiDrawing(result.text);if(!drawing)throw Error('描画データの形式が不正でした。');state.drawing=drawing;state.pending=false;setAiStatus('選択したAIが生成した絵です。');
   }).catch(e=>{if(soloTurnIsCurrent(key)&&aiDraw===state&&!controller.signal.aborted){state.pending=false;setAiStatus(`AIの描画に失敗しました：${aiError(e)} CPUの絵は使いません。GMからターンを終了できます。`);}}).finally(()=>{if(aiAbort===controller)aiAbort=null;});

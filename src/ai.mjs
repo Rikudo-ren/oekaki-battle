@@ -1,4 +1,6 @@
 // The credential lives only in the active page, never localStorage or Firebase.
+import { isValidAnswer, normalizeAnswer } from './answers.mjs';
+
 export async function aiRequest(config,action,extra={},signal){
  const controller=new AbortController(),cancel=()=>controller.abort();
  if(signal?.aborted)controller.abort();else signal?.addEventListener('abort',cancel,{once:true});
@@ -24,8 +26,9 @@ export function parseAiDrawing(text){
  }
  return drawing;
 }
-export function parseAiGuess(text,length){
+export function parseAiGuess(text,length,language='ja'){
  if(typeof text!=='string')return null;
- const guess=text.trim().normalize('NFKC');
- return /^[\u3041-\u3096ー]+$/.test(guess)&&Array.from(guess).length===length&&guess!=='わからない'?guess:null;
+ const guess=normalizeAnswer(text,language);
+ const unknown=language==='en'?'unknown':'わからない';
+ return isValidAnswer(guess,language)&&Array.from(guess).length===length&&guess!==unknown?guess:null;
 }

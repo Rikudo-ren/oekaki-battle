@@ -4,6 +4,7 @@ const {test}=require('node:test');
 const fs=require('fs'),assert=require('assert/strict');
 const exportsByModule={'firebase/app':['initializeApp'],'firebase/auth':['getAuth','signInAnonymously'],'firebase/database':['getDatabase','ref','onValue','push','set','get','runTransaction','query','limitToLast','serverTimestamp','update','onDisconnect']};
 const wait=(ms=70)=>new Promise(r=>setTimeout(r,ms));
+const waitFor=async(predicate,timeout=3000)=>{const deadline=Date.now()+timeout;while(!predicate()){if(Date.now()>=deadline)throw new Error('Timed out waiting for UI state');await wait(25);}};
 test('部屋の退出・切断・離席と空き部屋整理', async()=>{
 const built=await esbuild.build({entryPoints:['src/app.js'],bundle:true,write:false,format:'iife',plugins:[{name:'fake-firebase',setup(build){build.onResolve({filter:/^firebase\//},a=>({path:a.path,namespace:'fake'}));build.onLoad({filter:/.*/,namespace:'fake'},a=>({contents:exportsByModule[a.path].map(n=>`export const ${n}=(...a)=>globalThis.__firebaseMocks.${n}(...a);`).join('\n'),loader:'js'}));}}]});
 const html=fs.readFileSync('public/index.html','utf8').replace(/<script[^>]*><\/script>/g,'');
@@ -20,7 +21,7 @@ function makeClient(uid,history,savedName){const dom=new JSDOM(html,{url:'https:
  w.localStorage.setItem('oekaki-language','ja');if(savedName)w.localStorage.setItem('oekaki-player-name',savedName);if(history)w.localStorage.setItem('oekaki-recent-rooms',history);
  connections[uid]={offline:[]};
  w.__firebaseMocks={initializeApp:()=>({}),getAuth:()=>({}),getDatabase:()=>({}),signInAnonymously:async()=>({user:{uid}}),ref:(_,p)=>p,query:p=>p,limitToLast:()=>{},serverTimestamp:()=>Date.now(),get:async p=>{if(p.startsWith('secrets/')){const [,c,g,t]=p.split('/'),current=getPath(`rooms/${c}`),end=getPath(`claims/${c}/${g}/${t}/ended/at`);if(!(current?.drawer===uid&&String(current.turn)===t)&&!(Number.isFinite(end)&&Date.now()>=end+2000)){const e=Error('permission_denied');e.code='PERMISSION_DENIED';throw e;}}return {val:()=>clone(getPath(p))};},push:p=>`${p}/${String(++seq).padStart(6,'0')}`,
- set:async(p,v)=>{if(p.startsWith('chats/')&&v){const [,c,g]=p.split('/'),current=getPath(`rooms/${c}`),t=current?.turn,end=getPath(`claims/${c}/${g}/${t}/ended/at`),secret=getPath(`secrets/${c}/${g}/${t}`);if((current.phase==='playing'&&v.text===secret&&!(Number.isFinite(end)&&Date.now()>=end+2000))||(v.kind==='correct'&&(!getPath(`verified/${c}/${g}/${v.turn}/${uid}`)||v.text!=='●●●')||(!v.kind&&v.turn!==undefined&&(current.phase!=='playing'||current.turn!==v.turn||!!getPath(`claims/${c}/${g}/${v.turn}/ended`))))){const error=Error('permission_denied');error.code='PERMISSION_DENIED';throw error;}}if(p.startsWith('verified/')&&v!==null&&p.split('/').length===5){const [,c,g,t]=p.split('/');if(getPath(p)||v!==getPath(`secrets/${c}/${g}/${t}`)){const error=Error('permission_denied');error.code='PERMISSION_DENIED';throw error;}}write(p,v);notify([p]);},update:async(p,v)=>apply(p,v),onValue:(p,cb)=>{const sub={path:p,cb,active:true,uid};subs.push(sub);queueMicrotask(()=>sub.active&&cb({val:()=>p==='.info/connected'?true:p==='.info/serverTimeOffset'?0:clone(getPath(p))}));return ()=>{sub.active=false};},
+ set:async(p,v)=>{if(p.startsWith('chats/')&&v){const [,c,g]=p.split('/'),current=getPath(`rooms/${c}`),t=current?.turn,end=getPath(`claims/${c}/${g}/${t}/ended/at`),secret=getPath(`secrets/${c}/${g}/${t}`);if((current.phase==='playing'&&(v.text===secret||v.text===getPath(`answerKeys/${c}/${g}/${t}`))&&!(Number.isFinite(end)&&Date.now()>=end+2000))||(v.kind==='correct'&&(!getPath(`verified/${c}/${g}/${v.turn}/${uid}`)||v.text!=='●●●')||(!v.kind&&v.turn!==undefined&&(current.phase!=='playing'||current.turn!==v.turn||!!getPath(`claims/${c}/${g}/${v.turn}/ended`))))){const error=Error('permission_denied');error.code='PERMISSION_DENIED';throw error;}}if(p.startsWith('verified/')&&v!==null&&p.split('/').length===5){const [,c,g,t]=p.split('/');if(getPath(p)||(v!==getPath(`secrets/${c}/${g}/${t}`)&&v!==getPath(`answerKeys/${c}/${g}/${t}`))){const error=Error('permission_denied');error.code='PERMISSION_DENIED';throw error;}}write(p,v);notify([p]);},update:async(p,v)=>apply(p,v),onValue:(p,cb)=>{const sub={path:p,cb,active:true,uid};subs.push(sub);queueMicrotask(()=>sub.active&&cb({val:()=>p==='.info/connected'?true:p==='.info/serverTimeOffset'?0:clone(getPath(p))}));return ()=>{sub.active=false};},
  runTransaction:async(p,cb)=>{const val=cb(clone(getPath(p)));if(val===undefined)return {committed:false,snapshot:{val:()=>clone(getPath(p))}};write(p,val);notify([p]);return {committed:true,snapshot:{val:()=>clone(val)}};},onDisconnect:p=>({update:async v=>{connections[uid].offline.push({p,v});},cancel:async()=>{connections[uid].offline=[];}})};
  w.eval(built.outputFiles[0].text);d.querySelector('#default-language').value='ja';d.querySelector('#default-language').dispatchEvent(new w.Event('change'));d.dispatchEvent(new w.Event('pointerdown'));return {dom,d,w,uid,whistles,painted};}
 function disconnect(client){for(const s of subs)if(s.uid===client.uid)s.active=false;for(const {p,v} of connections[client.uid].offline)apply(p,v);connections[client.uid].offline=[];client.dom.window.close();}
@@ -117,9 +118,9 @@ async function roomWithTwo(){const host=makeClient('host'),guest=makeClient('gue
  const c=makeClient('human');Object.defineProperty(c.w.crypto,'getRandomValues',{value:a=>{a.fill(0);return a;}});let elapsed=0;const now=Date.now;c.w.Date.now=()=>now()+elapsed;c.w.__firebaseMocks.serverTimestamp=()=>({'.sv':'timestamp'});
  c.d.querySelector('#quick-name').value='ひとり';c.d.querySelector('#solo-start').click();await wait(150);c.d.querySelector('#start').click();await wait(250);
  for(let i=0;i<4;i++){
-  elapsed+=i===2?20000:4000;await wait(350);
+  elapsed+=i===2?20000:4000;await wait(350);const currentDrawer=c.d.querySelector('.game-player.is-drawer .game-player-name')?.textContent;
   if(i===2){assert.match(c.d.querySelector('#turn-role-title').textContent,/あなたが描く番/);assert.equal(c.d.querySelector('#game-stage').classList.contains('is-my-turn'),true);assert.match(c.d.querySelector('.game-player.is-drawer').textContent,/ひとり/);assert.match(c.d.querySelector('#answer-slots').textContent,/正解 \d+ \/ 3人/);}
-  c.d.querySelector('#gm-open').click();assert.equal(c.d.querySelector('#gm-dialog').hasAttribute('open'),true);c.d.querySelector('#whistle').click();await wait(100);assert.equal(c.d.querySelector('#gm-dialog').hasAttribute('open'),false);elapsed+=13500;await wait(500);
+  c.d.querySelector('#gm-open').click();assert.equal(c.d.querySelector('#gm-dialog').hasAttribute('open'),true);const whistle=c.d.querySelector('#whistle');if(whistle.disabled)c.d.querySelector('#gm-close').click();else{whistle.click();await waitFor(()=>!c.d.querySelector('#gm-dialog').hasAttribute('open'));}assert.equal(c.d.querySelector('#gm-dialog').hasAttribute('open'),false);elapsed+=13500;await waitFor(()=>!c.d.querySelector('#round-choice').classList.contains('hidden')||c.d.querySelector('.game-player.is-drawer .game-player-name')?.textContent!==currentDrawer);
  }
  assert.equal(c.d.querySelector('#round-choice').classList.contains('hidden'),false);c.d.querySelector('#round-finish').click();await wait(200);
  assert.match(c.d.querySelector('#prompt').textContent,/おつかれ/);assert.match(c.d.querySelector('#result').textContent,/ポイント/);assert.equal(c.d.querySelector('#game-players').dataset.heading,'最終順位');assert.match(c.d.querySelector('#guide-title').textContent,/次はどうする/);assert.match(c.d.querySelector('#guide-description').textContent,/最終ランキング/);assert.match(c.d.querySelector('.game-player-name').textContent,/位/);assert.equal(c.d.querySelector('#final-scene').classList.contains('hidden'),false);assert.match(c.d.querySelector('#final-winners').textContent,/ひとり|CPU/);elapsed+=5000;await wait(350);assert.equal(c.d.querySelector('#final-scene').classList.contains('hidden'),true);
@@ -131,10 +132,10 @@ async function roomWithTwo(){const host=makeClient('host'),guest=makeClient('gue
 for(const phase of ['lobby','playing','finished']){
  const {host,guest,code}=await roomWithTwo();const game=getPath(`rooms/${code}/gameId`);
  if(phase!=='lobby'){host.d.querySelector('#start').click();await wait();if(phase==='finished'){write(`rooms/${code}/phase`,'finished');notify([`rooms/${code}`]);await wait();}}
- for(const root of ['secrets','claims','drawings','chats','hints','verified','chatGuard','passCandidates'])write(`${root}/${code}/${game}/dummy`,{x:1});
+ for(const root of ['secrets','answerKeys','claims','drawings','chats','hints','verified','chatGuard','passCandidates'])write(`${root}/${code}/${game}/dummy`,{x:1});
  write(`rooms/${code}/online/host/other-tab`,true);notify([`rooms/${code}/online/host/other-tab`]);await wait();
  let prompt='';host.w.confirm=message=>{prompt=message;return false;};host.d.querySelector('#leave').click();await wait();assert.match(prompt,/GM.*部屋が解散/);assert.equal(getPath(`rooms/${code}/phase`),phase);assert.ok(getPath(`rooms/${code}/players/guest`));
- host.w.confirm=()=>true;host.d.querySelector('#leave').click();await wait(200);assert.equal(getPath(`rooms/${code}`),undefined);for(const root of ['secrets','claims','drawings','chats','hints','verified','chatGuard','passCandidates'])assert.equal(getPath(`${root}/${code}/${game}`),undefined,root);
+ host.w.confirm=()=>true;host.d.querySelector('#leave').click();await wait(200);assert.equal(getPath(`rooms/${code}`),undefined);for(const root of ['secrets','answerKeys','claims','drawings','chats','hints','verified','chatGuard','passCandidates'])assert.equal(getPath(`${root}/${code}/${game}`),undefined,root);
  assert.equal(guest.d.querySelector('#home').classList.contains('hidden'),false);assert.match(guest.d.querySelector('#toast').textContent,/GMが退出/);assert.equal(host.d.querySelector('#home').classList.contains('hidden'),false);
  host.dom.window.close();guest.dom.window.close();data={};subs=[];
 }
@@ -408,6 +409,24 @@ for(const phase of ['lobby','playing','finished']){
  write(`rooms/${code}/drawer`,'host');write(`rooms/${code}/turnStartedAt`,Date.now()-4000);notify([`rooms/${code}`]);await wait();await sendChat(guest,getPath(`secrets/${code}/${game}/0`));assert.equal(host.d.querySelector('#pass-topic').disabled,true);
  host.d.querySelector('#gm-open').click();host.d.querySelector('#force-end').click();await wait();assert.equal(getPath(`rooms/${code}/phase`),'lobby');assert.equal(getPath(`rooms/${code}/players/guest/score`),0);
  host.dom.window.close();guest.dom.window.close();third.dom.window.close();data={};subs=[];
+}
+// English prompts display letter counts, accept normalized English phrases, and never tell Japanese-UI players to use hiragana.
+{
+ const {host,guest,code}=await roomWithTwo();
+ const language=host.d.querySelector('#room-language');language.value='en';language.dispatchEvent(new host.w.Event('change'));await wait(100);
+ assert.match(host.d.querySelector('#hint-description').textContent,/5文字以上/);
+ host.d.querySelector('#start').click();await wait(100);const game=getPath(`rooms/${code}/gameId`);
+ write(`rooms/${code}/language`,'en');write(`rooms/${code}/drawer`,'host');write(`rooms/${code}/turnStartedAt`,Date.now());
+ write(`secrets/${code}/${game}/0`,'traffic light');write(`answerKeys/${code}/${game}/0`,'trafficlight');write(`rooms/${code}/lengths/0`,12);notify([`rooms/${code}`,`secrets/${code}/${game}/0`,`answerKeys/${code}/${game}/0`]);await wait(100);
+ assert.match(guest.d.querySelector('#countdown-role').textContent,/英語で答えよう/);
+ write(`rooms/${code}/turnStartedAt`,Date.now()-4000);notify([`rooms/${code}/turnStartedAt`]);await wait(120);
+ for(const selector of ['#game-hint','#turn-role-detail','#guide-description','#chat-context'])assert.match(guest.d.querySelector(selector).textContent,/英語/);
+ assert.match(guest.d.querySelector('#chat-input').placeholder,/英語で入力/);assert.doesNotMatch(guest.d.querySelector('#game-hint').textContent,/ひらがな/);
+ assert.equal(guest.d.querySelector('#word-tiles').children.length,12);assert.match(guest.d.querySelector('#word-count').textContent,/12文字/);
+ await sendChat(guest,' TRAFFIC   LIGHT ');
+ assert.equal(getPath(`verified/${code}/${game}/0/guest`),'trafficlight');assert.equal(getPath(`claims/${code}/${game}/0/slots/s0/uid`),'guest');
+ assert.equal(Object.values(getPath(`chats/${code}/${game}`)).at(-1).text,'●●●');
+ host.dom.window.close();guest.dom.window.close();data={};subs=[];
 }
 // The host can end a no-limit turn with the whistle, without a correct answer.
 {

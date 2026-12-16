@@ -112,7 +112,7 @@ test('Realtime Database: 描き手のパス、正解との競合、GM権限と�
 test('Realtime Database: 終了後にロビーから再開するためのデータ削除とゲームID切り替え',async()=>{
  const env=await initializeTestEnvironment({projectId:'demo-oekaki-restart',database:{rules:fs.readFileSync('database.rules.json','utf8')}});
  try{
-  const roots=['secrets','claims','drawings','chats','hints','verified','chatGuard','passCandidates'];
+  const roots=['secrets','answerKeys','claims','drawings','chats','hints','verified','chatGuard','passCandidates'];
   await env.withSecurityRulesDisabled(async c=>{
    const db=c.database();await db.ref('rooms/RETRY1').set({host:'host',phase:'lobby',gameId:'old',players:{host:{name:'host',score:0},guest:{name:'guest',score:1}},online:{host:{tab:true},guest:{tab:true}},hasPlayed:true});
    for(const root of roots)await db.ref(`${root}/RETRY1/old/example`).set(true);
@@ -165,7 +165,7 @@ test('Realtime Database: 公開部屋だけは終了画面から新規参加で�
 test('Realtime Database: GMは参加者が接続中でも退出時に部屋を解散できる',async()=>{
  const env=await initializeTestEnvironment({projectId:'demo-oekaki-host-exit',database:{rules:fs.readFileSync('database.rules.json','utf8')}});
  try{
-  const roots=['secrets','claims','drawings','chats','hints','verified','chatGuard','passCandidates'];
+  const roots=['secrets','answerKeys','claims','drawings','chats','hints','verified','chatGuard','passCandidates'];
   await env.withSecurityRulesDisabled(async c=>{
    const db=c.database();await db.ref('rooms/EXIT01').set({host:'host',phase:'playing',gameId:'game',players:{host:{name:'host',score:0},guest:{name:'guest',score:0}},online:{host:{tab:true},guest:{tab:true}}});
    for(const root of roots)await db.ref(`${root}/EXIT01/game/example`).set(true);
@@ -220,5 +220,40 @@ test('Realtime Database: 周回後も新規参加でき、進行選択はGMだ�
   await assertSucceeds(db('late').ref('rooms/LAP001/players/late').set({name:'late',score:0}));
   await assertFails(db('guest').ref('rooms/LAP001').update({phase:'finished',finishedAt:timestamp}));
   await assertSucceeds(db('host').ref('rooms/LAP001').update({phase:'finished',finishedAt:timestamp}));
+ }finally{await env.cleanup();}
+});
+
+test('Realtime Database: English multi-word guesses use a private normalized answer key',async()=>{
+ const env=await initializeTestEnvironment({projectId:'demo-oekaki-english-answer',database:{rules:fs.readFileSync('database.rules.json','utf8')}});
+ try{
+  const started=Date.now()-5000;
+  await env.withSecurityRulesDisabled(async c=>{
+   const db=c.database();
+   await db.ref('rooms/ENGL01').set({host:'host',phase:'playing',gameId:'game',players:{host:{name:'host',score:0},drawer:{name:'drawer',score:0},alice:{name:'alice',score:0}},drawer:'drawer',turn:0,turnStartedAt:started,timeLimit:60,maxCorrect:1});
+   await db.ref('secrets/ENGL01/game/0').set('traffic light');
+   await db.ref('answerKeys/ENGL01/game/0').set('trafficlight');
+  });
+  const db=uid=>env.authenticatedContext(uid).database(),key='answerKeys/ENGL01/game/0',secret='secrets/ENGL01/game/0',verified='verified/ENGL01/game/0/alice',chat='chats/ENGL01/game';
+  const message=text=>({uid:'alice',name:'alice',text,at:timestamp,turn:0});
+  await assertFails(db('alice').ref(key).get());
+  await assertFails(db('alice').ref(`${chat}/rawCompactAnswer`).set(message('trafficlight')));
+  await assertFails(db('alice').ref(`${chat}/rawPhraseAnswer`).set(message('traffic light')));
+  await assertFails(db('alice').ref(verified).set('trafficlights'));
+  await assertSucceeds(db('alice').ref(verified).set('trafficlight'));
+  await assertSucceeds(db('alice').ref(`${chat}/masked`).set({...message('●●●'),kind:'correct'}));
+  await assertFails(db('alice').ref(secret).get());
+  const passAt=Date.now()-3000;
+  await env.withSecurityRulesDisabled(async c=>{
+   const passDb=c.database();
+   await passDb.ref('rooms/PASSEN1').set({host:'host',phase:'playing',gameId:'game',players:{host:{name:'host',score:0},drawer:{name:'drawer',score:0},alice:{name:'alice',score:0}},drawer:'drawer',turn:0,nextTurnIndex:8,turnStartedAt:started,timeLimit:60});
+   await passDb.ref('claims/PASSEN1/game/0').set({ended:{reason:'pass',at:passAt}});
+   await passDb.ref('passCandidates/PASSEN1/game/0').set('ice cream');
+   await passDb.ref('rooms/PASSEN2').set({host:'host',phase:'playing',gameId:'game',language:'en',players:{host:{name:'host',score:0},drawer:{name:'drawer',score:0}},drawer:'drawer',turn:0,turnStartedAt:started,timeLimit:60});
+  });
+  await assertSucceeds(db('drawer').ref('passCandidates/PASSEN2/game/0').set('ice cream'));
+  await assertFails(db('drawer').ref('passCandidates/PASSEN2/game/0').set('this English topic is way too long'));
+  await assertSucceeds(db('host').ref('secrets/PASSEN1/game/8').set('ice cream'));
+  await assertSucceeds(db('host').ref('answerKeys/PASSEN1/game/8').set('icecream'));
+  await assertFails(db('alice').ref('answerKeys/PASSEN1/game/8').get());
  }finally{await env.cleanup();}
 });

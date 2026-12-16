@@ -28,7 +28,7 @@ export const serverTimestamp = () => firebase.serverTimestamp();
 export const limitToLast = n => firebase.limitToLast(n);
 export const query = (r,...constraints) => local(r)?r:firebase.query(r,...constraints);
 export const get = r => local(r)?Promise.resolve(snapshot(read(r.db,r.path))):firebase.get(r);
-export function set(r,value){if(!local(r))return firebase.set(r,value);const keys=parts(r.path);if(keys[0]==='verified'&&keys.length===5&&value!==null&&read(r.db,`secrets/${keys[1]}/${keys[2]}/${keys[3]}`)!==value){const e=Error('permission_denied');e.code='PERMISSION_DENIED';return Promise.reject(e);}write(r.db,r.path,value);notify(r.db,[r.path]);return Promise.resolve();}
+export function set(r,value){if(!local(r))return firebase.set(r,value);const keys=parts(r.path);if(keys[0]==='verified'&&keys.length===5&&value!==null&&value!==read(r.db,`secrets/${keys[1]}/${keys[2]}/${keys[3]}`)&&value!==read(r.db,`answerKeys/${keys[1]}/${keys[2]}/${keys[3]}`)){const e=Error('permission_denied');e.code='PERMISSION_DENIED';return Promise.reject(e);}write(r.db,r.path,value);notify(r.db,[r.path]);return Promise.resolve();}
 export function update(r,values){if(!local(r))return firebase.update(r,values);const paths=[];for(const [key,value] of Object.entries(values)){const path=`${r.path}/${key}`;write(r.db,path,value);paths.push(path);}notify(r.db,paths);return Promise.resolve();}
 export function runTransaction(r,updater,options){
  if(!local(r))return firebase.runTransaction(r,updater,options);

@@ -71,17 +71,28 @@ module.exports=async function handler(req,res){
  if(req.method!=='POST')return res.status(405).json({error:'POSTのみ対応しています。'});
  try{
   const body=req.body;if(!body||typeof body!=='object'||Array.isArray(body))throw err(400,'リクエストが不正です。');
-  const {provider,key,action,model,image,length,word}=body,config=Object.hasOwn(providers,provider)?providers[provider]:null;
+  const {provider,key,action,model,image,length,word}=body,language=body.language??'ja',config=Object.hasOwn(providers,provider)?providers[provider]:null;
   if(!config||typeof key!=='string'||key.length<1||key.length>512||!/^[\x21-\x7e]+$/.test(key))throw err(400,'サービスとAPIキーを確認してください。');
+  if(!['ja','en'].includes(language))throw err(400,'お題の言語が不正です。');
   if(action==='models')return res.status(200).json({models:await listModels(provider,config,key)});
   if(!['guess','draw'].includes(action)||typeof model!=='string'||model.length>160||!/^[a-zA-Z0-9._:-]+$/.test(model))throw err(400,'モデルを選択してください。');
   let prompt;
   if(action==='guess'){
-   if(!Number.isInteger(length)||length<2||length>6||typeof image!=='string'||image.length>1000000||!/^data:image\/png;base64,[a-zA-Z0-9+/=]+$/.test(image))throw err(400,'絵または文字数が不正です。');
-   prompt=`あなたはお絵かき当てゲームの回答者です。画像の絵を見て何かを推測してください。答えはひらがなで${length}文字（長音ーを含む）です。正解は知らされていません。推測を1つだけ、ひらがなのみで返してください。わからなければ「わからない」と返してください。説明や句読点は不要です。`;
+   const maxLength=language==='en'?20:6;
+   if(!Number.isInteger(length)||length<2||length>maxLength||typeof image!=='string'||image.length>1000000||!/^data:image\/png;base64,[a-zA-Z0-9+/=]+$/.test(image))throw err(400,'絵または文字数が不正です。');
+   prompt=language==='en'
+    ?`You are playing a drawing-guessing game. Look at the image and infer the prompt. The answer is an English word or phrase containing exactly ${length} letters; ignore spaces when counting. You do not know the answer. Reply with one guess using English letters only, with no spaces, punctuation, or explanation. If you cannot tell, reply exactly "unknown".`
+    :`あなたはお絵かき当てゲームの回答者です。画像の絵を見て何かを推測してください。答えはひらがなで${length}文字（長音ーを含む）です。正解は知らされていません。推測を1つだけ、ひらがなのみで返してください。わからなければ「わからない」と返してください。説明や句読点は不要です。`;
   }else{
-   if(typeof word!=='string'||!/^[\u3041-\u3096ー]{2,6}$/.test(word))throw err(400,'お題が不正です。');
-   prompt=`お絵かき当てゲームのため「${word}」を簡単な線画で描いてください。文字・数字を描かず、誰でも分かる特徴を大きく描きます。キャンバスは幅900、高さ540です。JSONのみを出力: {"strokes":[{"color":"#393632","width":7,"points":[[x,y],[x,y]]}]}。座標はx=0〜900、y=0〜540の整数。色は #393632 #ef806d #efc35e #79aa91 #80a6c8 のいずれか。3〜12本の線、各線2〜20点を目安に、簡潔に出力してください。線は順番に描画します。説明は不要。`;
+   if(typeof word!=='string')throw err(400,'お題が不正です。');
+   if(language==='en'){
+    const letters=word.replace(/\s+/g,'');
+    if(!/^[a-z]+(?: [a-z]+)*$/.test(word)||letters.length<2||letters.length>20)throw err(400,'お題が不正です。');
+    prompt=`Draw a simple line drawing of "${word}" for a drawing-guessing game. Do not draw any letters or numbers. Make the most recognizable features large and clear. The canvas is 900 wide by 540 high. Output JSON only: {"strokes":[{"color":"#393632","width":7,"points":[[x,y],[x,y]]}]}. Use integer coordinates x=0–900 and y=0–540. Colors must be one of #393632 #ef806d #efc35e #79aa91 #80a6c8. Aim for 3–12 strokes with 2–20 points each. Draw strokes in order. No explanation.`;
+   }else{
+    if(!/^[\u3041-\u3096ー]{2,6}$/.test(word))throw err(400,'お題が不正です。');
+    prompt=`お絵かき当てゲームのため「${word}」を簡単な線画で描いてください。文字・数字を描かず、誰でも分かる特徴を大きく描きます。キャンバスは幅900、高さ540です。JSONのみを出力: {"strokes":[{"color":"#393632","width":7,"points":[[x,y],[x,y]]}]}。座標はx=0〜900、y=0〜540の整数。色は #393632 #ef806d #efc35e #79aa91 #80a6c8 のいずれか。3〜12本の線、各線2〜20点を目安に、簡潔に出力してください。線は順番に描画します。説明は不要。`;
+   }
   }
   return res.status(200).json({text:await generate(provider,config,key,model,prompt,action==='guess'?image:null,action==='draw')});
  }catch(e){return res.status(e.status||500).json({error:e.status?e.message:'AIの処理に失敗しました。'});}
