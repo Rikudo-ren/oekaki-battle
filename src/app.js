@@ -8,6 +8,8 @@ import { reduceDrawingEvents, applyDrawingEvent, pointerToLogical, logicalToCanv
 import { remainingMs, awardForClaim, timeBand } from './timing.mjs';
 import { scoreDeltas, scoresForRoom, ranking } from './scoring.mjs';
 import { topics } from './topics.mjs';
+import { englishTopics, englishSoloAliases } from './topics-en.mjs';
+import { applyLocale, translateText } from './i18n.mjs';
 import { createHint, hintCharacters } from './hints.mjs';
 import { unlockAudio, playSound, playWhistle, soundEnabled, setSoundEnabled, musicEnabled, setMusicEnabled, setMusicScene } from './audio.mjs';
 import { isOnline, onlinePlayers, isAbandoned, canSkipAbsentDrawer } from './room-management.mjs';
@@ -27,6 +29,11 @@ let presentationKey='', endSceneKey='', answerSceneKey='', finalSceneKey='', cor
 let galleryCanvas=null, galleryBlob=null, galleryBuilding=false, galleryData=null, galleryContext=null, galleryRequest=0;
 let scoreboardAnimation=null, scoreboardFrame=null, answerSlotKey='';
 const PUBLIC_ROOMS={'OPEN01':'わいわい部屋','OPEN02':'のんびり部屋','OPEN03':'おえかき部屋'};
+const LANGUAGE_KEY='oekaki-language';
+function preferredLanguage(){try{const saved=localStorage.getItem(LANGUAGE_KEY);if(saved==='ja'||saved==='en')return saved;}catch{}return /^ja(?:-|$)/i.test((navigator.languages?.[0]||navigator.language||'').toLowerCase())?'ja':'en';}
+function topicSet(language=room?.language||'ja'){return language==='en'?(soloMode&&!soloAI?Object.keys(englishSoloAliases):englishTopics):topics;}
+function topicLength(word,language=room?.language||'ja'){return Array.from(language==='en'?word.replace(/\s+/g,''):word).length;}
+function interfaceLanguage(){return $('default-language')?.value||preferredLanguage();}
 const CPU_IDS=['cpu-1','cpu-2','cpu-3'];
 let soloMode=false, savedUser=null, savedDb=null, botTurnKey='', botPlan=[], botDrawn=0, botWord='', botLoading=false, botWriting=false;
 const AI_BOT='cpu-1';let soloAI=null, aiDraw=null, aiAbort=null, aiModelAbort=null;
@@ -34,7 +41,7 @@ const pointFields=[['answer-early','answerEarly'],['answer-middle','answerMiddle
 const canvas=$('canvas'), ctx=canvas.getContext('2d');
 const show=(id, visible)=>$(id).classList.toggle('hidden',!visible);
 const setText=(id,text)=>{const node=$(id);if(node.textContent!==text)node.textContent=text;};
-function toast(message){ const el=$('toast'); el.textContent=message; el.classList.add('visible'); clearTimeout(toast.timer); toast.timer=setTimeout(()=>el.classList.remove('visible'),3500); }
+function toast(message){ const now=Date.now();if(toast.lastMessage===message&&now-toast.lastAt<5000)return;toast.lastMessage=message;toast.lastAt=now;const el=$('toast');el.textContent=translateText(message,interfaceLanguage());el.classList.add('visible');clearTimeout(toast.timer);toast.timer=setTimeout(()=>el.classList.remove('visible'),3500); }
 function friendly(error){console.error(error); return error?.message?.replace(/^Firebase: /,'') || 'エラーが発生しました。もう一度お試しください。';}
 async function connect(){
   if(user) return;
@@ -52,7 +59,7 @@ async function call(name,data){
   if(name==='createRoom'){
     for(let i=0;i<10;i++){
       const newCode=randomId(6), gameId=randomId(20);
-      const result=await transaction(`rooms/${newCode}`,current=>current?undefined:{host:user.uid,phase:'lobby',gameId,players:{[user.uid]:{name:data.name,score:0}},createdAt:serverTimestamp(),lastOnline:serverTimestamp()});
+      const result=await transaction(`rooms/${newCode}`,current=>current?undefined:{host:user.uid,phase:'lobby',gameId,language:data.language||preferredLanguage(),players:{[user.uid]:{name:data.name,score:0}},createdAt:serverTimestamp(),lastOnline:serverTimestamp()});
       if(result.committed){rememberRoom(newCode);return {code:newCode};}
     }
     throw Error('部屋を作れませんでした。もう一度お試しください。');
@@ -72,7 +79,7 @@ async function call(name,data){
     let current=(await get(ref(db,`rooms/${roomCode}`))).val();
     if(current&&isAbandoned(current,Date.now()+serverOffset)){await cleanupAbandoned(roomCode);current=(await get(ref(db,`rooms/${roomCode}`))).val();}
     if(!current){
-      try{const result=await transaction(`rooms/${roomCode}`,existing=>existing?undefined:{host:user.uid,phase:'lobby',gameId:randomId(20),players:{[user.uid]:{name:data.name,score:0}},createdAt:serverTimestamp(),lastOnline:serverTimestamp()});if(result.committed){rememberRoom(roomCode);return {code:roomCode};}}
+      try{const result=await transaction(`rooms/${roomCode}`,existing=>existing?undefined:{host:user.uid,phase:'lobby',gameId:randomId(20),language:data.language||preferredLanguage(),players:{[user.uid]:{name:data.name,score:0}},createdAt:serverTimestamp(),lastOnline:serverTimestamp()});if(result.committed){rememberRoom(roomCode);return {code:roomCode};}}
       catch(e){if(e.code!=='PERMISSION_DENIED'&&!e.message?.toLowerCase().includes('permission_denied'))throw e;}
     }
     await call('joinRoom',{code:roomCode,name:data.name});return {code:roomCode};
@@ -114,7 +121,7 @@ async function call(name,data){
       if(!current||current.host!==user.uid||current.phase!=='lobby'||!isOnline(current,user.uid))return;
       order=shuffle(onlinePlayers(current));
       if(order.length<2){reason='2人以上で始めてください。';return;}if(order.length>8){reason='参加人数が8人を超えています。8人以下にしてから始めてください。';return;}
-      gameId=current.gameId;current.phase='starting';return current;
+      gameId=current.gameId;current.language=current.language||data.language||'ja';current.phase='starting';return current;
     });
     if(!locked.committed)throw Error(reason);
     if(locked.snapshot.val().hasPlayed){
@@ -130,13 +137,13 @@ async function call(name,data){
       } catch(e){await transaction(`rooms/${data.code}`,current=>{if(current?.phase==='starting'&&current.host===user.uid)current.phase='lobby';return current;});if(e.code==='PERMISSION_DENIED'||e.message?.toLowerCase().includes('permission_denied'))throw Error('再スタートには最新のFirebaseルールの公開が必要です。');throw e;}
     }
     const schedule=Array.from({length:rounds},()=>order).flat();
-    const answers=shuffle(topics).slice(0,8*rounds).map((word,i)=>soloMode&&!soloAI&&CPU_IDS.includes(schedule[i])?cpuWord(shuffle):word),matchId=randomId(20);
+    const answers=shuffle(topicSet(locked.snapshot.val().language)).slice(0,8*rounds).map((word,i)=>soloMode&&!soloAI&&CPU_IDS.includes(schedule[i])?cpuWord(shuffle):word),matchId=randomId(20);
     try{
-      await waitForWrites(answers.flatMap((answer,i)=>{const writes=[set(ref(db,`secrets/${data.code}/${gameId}/${i}`),answer)];if(hintSeconds)writes.push(set(ref(db,`hints/${data.code}/${gameId}/${i}`),createHint(answer,shuffle)));return writes;}));
+      await waitForWrites(answers.flatMap((answer,i)=>{const writes=[set(ref(db,`secrets/${data.code}/${gameId}/${i}`),answer)];if(hintSeconds)writes.push(set(ref(db,`hints/${data.code}/${gameId}/${i}`),createHint(answer,shuffle,locked.snapshot.val().language)));return writes;}));
       const started=await transaction(`rooms/${data.code}`,current=>{
         if(!current||current.host!==user.uid||current.phase!=='starting'||current.gameId!==gameId)return;
         Object.values(current.players||{}).forEach(player=>{player.score=0;});
-        return {...current,matchId,hasPlayed:true,extraRounds:0,turnIds:null,roundStartIndex:0,roundStartTurn:0,scheduleIndex:0,nextTurnIndex:8*rounds,phase:'playing',rounds,timeLimit,hintSeconds,maxCorrect:requestedMax===0?order.length-1:Math.min(requestedMax,order.length-1),...scoring,scoreMode:'thirds',correctSetting:requestedMax,turnStartedAt:serverTimestamp(),order,schedule,turn:0,drawer:order[0],lengths:answers.map(answer=>Array.from(answer).length)};
+        return {...current,matchId,hasPlayed:true,extraRounds:0,turnIds:null,roundStartIndex:0,roundStartTurn:0,scheduleIndex:0,nextTurnIndex:8*rounds,phase:'playing',rounds,timeLimit,hintSeconds,maxCorrect:requestedMax===0?order.length-1:Math.min(requestedMax,order.length-1),...scoring,scoreMode:'thirds',correctSetting:requestedMax,turnStartedAt:serverTimestamp(),order,schedule,turn:0,drawer:order[0],lengths:answers.map(answer=>topicLength(answer,locked.snapshot.val().language))};
       });
       if(!started.committed)throw Error('ゲームを開始できませんでした。');
     }catch(e){await transaction(`rooms/${data.code}`,current=>{if(current?.phase==='starting'&&current.host===user.uid){current.phase='lobby';return current;}});throw e;}
@@ -148,8 +155,9 @@ async function call(name,data){
     if(!word)throw Error('お題が見つかりません。');return {word,turn};
   }
   if(name==='submitAnswer'){
-    const answer=String(data.answer||'').trim().normalize('NFKC');
-    if(!/^[\u3041-\u3096ー]+$/.test(answer))throw Error('答えはひらがなで入力してください。');
+    let answer=String(data.answer||'').trim().normalize('NFKC');
+    if(room?.language==='en'){answer=answer.toLowerCase().replace(/\s+/g,'');if(!/^[a-z]+$/.test(answer))throw Error('Please answer using English letters.');}
+    else if(!/^[\u3041-\u3096ー]+$/.test(answer))throw Error('答えはひらがなで入力してください。');
     const turn=room.turn,gameId=room.gameId,startedAt=turnStart(room),duration=room.timeLimit,limit=room.maxCorrect;
     if(countdownRemaining(room,Date.now()+serverOffset)>0)throw Error('スタートを待ってね。');
     if(duration>0&&remainingMs(startedAt,duration,Date.now()+serverOffset)===0)throw Error('時間切れです。結果を待ってね。');
@@ -179,7 +187,7 @@ async function call(name,data){
   if(name==='passTopic'){
     const roomCode=data.code,gameId=room.gameId,turn=room.turn;
     if(room.phase!=='playing'||room.drawer!==user.uid||claims[turn]?.ended||correctEntries(claims[turn]).length||turnExpired()||!drawerWord)throw Error('正解者が出る前にパスしてね。');
-    const options=topics.filter(word=>word!==drawerWord),answer=options[randomInt(options.length)];
+    const options=topicSet().filter(word=>word!==drawerWord),answer=options[randomInt(options.length)];
     await set(ref(db,`passCandidates/${roomCode}/${gameId}/${turn}`),answer);
     const result=await call('endTurn',{code:roomCode,gameId,turn,reason:'pass'});
     if(!result.committed)throw Error('すでに正解者が出たためパスできません。');
@@ -208,11 +216,11 @@ async function call(name,data){
     if(!locked.committed)throw Error('もう一周を開始できませんでした。');
     const state=locked.snapshot.val();if(state.phase==='finished')return;const base=state.nextTurnIndex;
     const plannedOrder=[...(state.order||[]).filter(uid=>state.players?.[uid]),...Object.keys(state.players||{}).filter(uid=>!(state.order||[]).includes(uid)).sort()];
-    const words=shuffle(topics).slice(0,8).map((word,i)=>soloMode&&!soloAI&&CPU_IDS.includes(plannedOrder[i])?cpuWord(shuffle):word);
+    const words=shuffle(topicSet(state.language)).slice(0,8).map((word,i)=>soloMode&&!soloAI&&CPU_IDS.includes(plannedOrder[i])?cpuWord(shuffle):word);
     try{
       await waitForWrites(words.flatMap((word,i)=>{
         const writes=[set(ref(db,`secrets/${roomCode}/${gameId}/${base+i}`),word)];
-        if(state.hintSeconds)writes.push(set(ref(db,`hints/${roomCode}/${gameId}/${base+i}`),createHint(word,shuffle)));
+        if(state.hintSeconds)writes.push(set(ref(db,`hints/${roomCode}/${gameId}/${base+i}`),createHint(word,shuffle,state.language)));
         return writes;
       }));
       const started=await transaction(`rooms/${roomCode}`,current=>{
@@ -222,7 +230,7 @@ async function call(name,data){
         if(order.length<2||order.length>8||onlinePlayers(current).length<2)return;
         const schedule=[...current.schedule,...order],first=current.schedule.length,next=nextOnlineScheduleIndex(current,schedule,first),ids={...(current.turnIds||{})};
         current.lengths=Array.isArray(current.lengths)?current.lengths:Object.assign([],current.lengths);
-        for(let i=0;i<8;i++){ids[first+i]=base+i;current.lengths[base+i]=Array.from(words[i]).length;}
+        for(let i=0;i<8;i++){ids[first+i]=base+i;current.lengths[base+i]=topicLength(words[i],state.language);}
         current.order=order;current.schedule=schedule;current.turnIds=ids;current.extraRounds=(current.extraRounds||0)+1;current.roundStartIndex=first;current.roundStartTurn=base;
         current.scheduleIndex=next;current.turn=ids[next]??next;current.drawer=schedule[next];current.nextTurnIndex=base+8;
         current.maxCorrect=Math.min(current.correctSetting||7,onlinePlayers(current).length-1,7);
@@ -347,7 +355,7 @@ function enterRoom(roomCode){
   unsubscribe=onValue(ref(db,`rooms/${code}`), snap=>{room=snap.val();if(PUBLIC_ROOMS[code]){if(!room||Object.keys(room.online||{}).length){clearTimeout(publicEmptyTimer);publicEmptyTimer=null;publicCleanupPending=false;}else if(!publicEmptyTimer&&!publicCleanupPending){publicEmptyTimer=setTimeout(()=>{publicEmptyTimer=null;if(code!==roomCode||!room||Object.keys(room.online||{}).length)return;publicCleanupPending=true;void cleanupAbandoned(roomCode).catch(e=>console.error('空き公開部屋の片付けに失敗しました',e)).finally(()=>{publicCleanupPending=false;});},3000);}}if(!room){if(leavingRoom===roomCode)return;toast('部屋が終了しました。');goHome();return;}if(room.phase==='closing'){if(leavingRoom===roomCode)return;toast('GMが退出したため、部屋が終了しました。');goHome();return;}maybeTransferHost();if(subscribedGameId!==room.gameId){
    if(unsubscribeClaims)unsubscribeClaims();if(unsubscribeChat)unsubscribeChat();if(unsubscribeDrawing)unsubscribeDrawing();
    unsubscribeClaims=null;unsubscribeChat=null;unsubscribeDrawing=null;activeTurn=undefined;claims={};claimsInitialized=false;chatMessages={};chatRevealedWords={};chatWordPending={};chatGuardKey='';chatGuardPending=null;pendingChats={};subscribedGameId=room.gameId;
-  }if(!unsubscribeClaims){unsubscribeClaims=onValue(ref(db,`claims/${code}/${room.gameId}`),snap=>{const first=!claimsInitialized;claimsInitialized=true;claims=snap.val()||{};if(first&&room?.phase==='playing'){const key=`${code}:${room.gameId}:${room.matchId}:${room.turn}`;answerSlotKey='';soundAnswerKey=key;soundAnswerCount=correctEntries(claims[room.turn]).length;if(claims[room.turn]?.ended)soundResultKey=key;}if(room)render();},e=>toast(friendly(e)));}if(!unsubscribeChat){unsubscribeChat=onValue(query(ref(db,`chats/${code}/${room.gameId}`),limitToLast(100)),snap=>{chatMessages=snap.val()||{};renderChat(chatMessages);},e=>toast(friendly(e)));}render();}, e=>toast(friendly(e)));
+  }if(!unsubscribeClaims){unsubscribeClaims=onValue(ref(db,`claims/${code}/${room.gameId}`),snap=>{const first=!claimsInitialized;claimsInitialized=true;const nextClaims=snap.val()||{};if(soloMode&&room&&correctEntries(claims[room.turn]).length>correctEntries(nextClaims[room.turn]).length)nextClaims[room.turn]=claims[room.turn];claims=nextClaims;if(first&&room?.phase==='playing'){const key=`${code}:${room.gameId}:${room.matchId}:${room.turn}`;answerSlotKey='';soundAnswerKey=key;soundAnswerCount=correctEntries(claims[room.turn]).length;if(claims[room.turn]?.ended)soundResultKey=key;}if(room)render();},e=>toast(friendly(e)));}if(!unsubscribeChat){unsubscribeChat=onValue(query(ref(db,`chats/${code}/${room.gameId}`),limitToLast(100)),snap=>{chatMessages=snap.val()||{};renderChat(chatMessages);},e=>toast(friendly(e)));}render();}, e=>toast(friendly(e)));
   if(timerHandle)clearInterval(timerHandle);timerHandle=setInterval(()=>{updateTimer();maybeTransferHost();maybeSkipAbsentDrawer();maybePruneLobby();maybeAdvancePass();maybeAdvanceResult();maybeContinueRound();maybePrimeChatGuard();maybeRunSoloBots();},250);
   window.scrollTo(0,0);
 }
@@ -364,6 +372,11 @@ function setEntryTab(tab){
  $('tab-create').setAttribute('aria-selected',String(create));$('tab-join').setAttribute('aria-selected',String(!create));
 }
 $('tab-create').onclick=()=>setEntryTab('create');$('tab-join').onclick=()=>setEntryTab('join');
+$('default-language').value=preferredLanguage();
+applyLocale($('default-language').value);
+$('default-language').onchange=()=>{try{localStorage.setItem(LANGUAGE_KEY,$('default-language').value);}catch{}applyLocale($('default-language').value);};
+$('room-language').value=preferredLanguage();
+$('room-language').onchange=()=>{if(!room||room.host!==user?.uid||room.phase!=='lobby')return;void transaction(`rooms/${code}`,current=>{if(!current||current.host!==user.uid||current.phase!=='lobby')return;current.language=$('room-language').value;return current;}).catch(e=>toast(friendly(e)));};
 $('settings-open').onclick=()=>{const dialog=$('settings-dialog');if(typeof dialog.showModal==='function')dialog.showModal();else dialog.setAttribute('open','');};
 $('settings-close').onclick=()=>{const dialog=$('settings-dialog');if(typeof dialog.close==='function')dialog.close();else dialog.removeAttribute('open');};
 function closeChat(){document.body.classList.remove('chat-open');$('chat-expand').setAttribute('aria-expanded','false');$('chat-expand').textContent='ひらく ↗';}
@@ -384,7 +397,7 @@ function updateHintSetting(){
  if(timed&&$('hint-seconds').selectedOptions[0]?.disabled)$('hint-seconds').value='0';
 }
 for(const id of ['time-limit','custom-time'])$(id).addEventListener('change',updateHintSetting);
-$('create').onclick=()=>action($('create'),async()=>{const name=$('create-name').value.trim();if(!name)throw Error('なまえを入力してね。');await connect();const result=await call('createRoom',{name});enterRoom(result.code);void sweepKnownRooms();});
+$('create').onclick=()=>action($('create'),async()=>{const name=$('create-name').value.trim();if(!name)throw Error('なまえを入力してね。');await connect();const result=await call('createRoom',{name,language:$('default-language').value});enterRoom(result.code);void sweepKnownRooms();});
 function resetAiModels(){
  $('solo-start').querySelector('strong').textContent=$('ai-key').value.trim()?'✨ ひとりでAI対戦':'✎ ひとりでCPU対戦';
  $('solo-start').querySelector('span').textContent=$('ai-key').value.trim()?'選択したAIと交互に描いて当てよう':'CPUと交互に描いて当てよう';
@@ -417,13 +430,13 @@ async function startSolo(){
  savedUser=user;savedDb=db;soloMode=true;user={uid:'solo-human'};db=createMemoryDatabase();serverOffset=0;
  const players={[user.uid]:{name,score:0}},online={};
  (soloAI?[AI_BOT]:CPU_IDS).forEach((uid,i)=>{players[uid]={name:soloAI?'あい AI':['もも','そら','まる'][i]+' CPU',score:0};online[uid]={local:true};});
- const roomCode='SOLO00';await set(ref(db,`rooms/${roomCode}`),{host:user.uid,phase:'lobby',gameId:randomId(20),players,online,createdAt:serverTimestamp(),lastOnline:serverTimestamp()});
+ const roomCode='SOLO00';await set(ref(db,`rooms/${roomCode}`),{host:user.uid,phase:'lobby',gameId:randomId(20),language:preferredLanguage(),players,online,createdAt:serverTimestamp(),lastOnline:serverTimestamp()});
  $('hint-seconds').value='10';enterRoom(roomCode);
 }
 $('solo-start').onclick=()=>action($('solo-start'),startSolo);
 $('ai-start').onclick=()=>action($('ai-start'),async()=>{if(!$('ai-key').value.trim())throw Error('AI対戦にはAPIキーを入力してね。');await startSolo();});
 document.querySelectorAll('[data-public-room]').forEach(button=>button.onclick=()=>action(button,async()=>{
- const name=$('quick-name').value.trim();if(!name)throw Error('なまえを入力してね。');await connect();const roomCode=button.dataset.publicRoom;await call('openPublicRoom',{name,code:roomCode});enterRoom(roomCode);void sweepKnownRooms();
+ const name=$('quick-name').value.trim();if(!name)throw Error('なまえを入力してね。');await connect();const roomCode=button.dataset.publicRoom;await call('openPublicRoom',{name,code:roomCode,language:$('default-language').value});enterRoom(roomCode);void sweepKnownRooms();
 }));
 $('join').onclick=()=>action($('join'),async()=>{const name=$('join-name').value.trim(), roomCode=$('join-code').value.trim().toUpperCase();if(!name)throw Error('なまえを入力してね。');if(!/^[A-Z0-9]{6}$/.test(roomCode))throw Error('合言葉は半角英数字6文字で入力してね。');await connect();await call('joinRoom',{name,code:roomCode});enterRoom(roomCode);void sweepKnownRooms();});
 $('leave').onclick=()=>action($('leave'),async()=>{
@@ -435,7 +448,7 @@ $('leave').onclick=()=>action($('leave'),async()=>{
  goHome();
 });
 $('copy').onclick=async()=>{try{await navigator.clipboard.writeText(code);toast('合言葉をコピーしました！');}catch{toast('合言葉を選択してコピーしてね。');}};
-$('start').onclick=()=>action($('start'),async()=>{await call('startGame',{code,rounds:1,timeLimit:selectedTimeLimit(),hintSeconds:Number($('hint-seconds').value),maxCorrect:Number($('max-correct').value),...Object.fromEntries(pointFields.map(([id,key])=>[key,Number($(id).value)]))});});
+$('start').onclick=()=>action($('start'),async()=>{await call('startGame',{code,language:$('room-language').value,rounds:1,timeLimit:selectedTimeLimit(),hintSeconds:Number($('hint-seconds').value),maxCorrect:Number($('max-correct').value),...Object.fromEntries(pointFields.map(([id,key])=>[key,Number($(id).value)]))});});
 $('next').onclick=()=>action($('next'),async()=>{await call('nextTurn',{code});});
 $('again').onclick=()=>action($('again'),async()=>{await call('oneMoreRound',{code});});
 $('lobby-return').onclick=()=>action($('lobby-return'),async()=>{await call('forceEnd',{code});const dialog=$('settings-dialog');if(typeof dialog.showModal==='function')dialog.showModal();else dialog.setAttribute('open','');});
@@ -570,12 +583,12 @@ function updateChatControls(){
  const playing=room.phase==='playing',claim=claims[room.turn],now=Date.now()+serverOffset,countdown=countdownRemaining(room,now);
  const waiting=room.phase==='starting'||playing&&(countdown===null || countdown>0 || (claim?.ended&&(claim.ended.reason==='pass'||resultScene(claim,now)==='end')) || (!claim?.ended&&room.timeLimit>0&&remainingMs(turnStart(room),room.timeLimit,now)===0));
  const input=$('chat-input'),button=$('chat-form').querySelector('button[type=submit]');
- const wasDisabled=input.disabled;input.disabled=!!waiting;button.disabled=!!waiting||chatSending;
+ const wasDisabled=input.disabled;input.disabled=!!waiting;button.disabled=!!waiting||chatSending;document.querySelector('.chat-note').textContent=room.language==='en'?'Submit your guess in chat. Correct answers stay hidden until revealed. Showing the latest 100 messages.':'答えもチャットへ。正解は発表まで伏字になります。最新100件を表示します。';
  // Desktop users can immediately type with an IME when a turn starts; do not
  // summon a software keyboard or steal focus from any existing control.
  if(wasDisabled&&!input.disabled&&playing&&document.body.classList.contains('screen-game')&&document.activeElement===document.body&&!document.querySelector('dialog[open]')&&window.matchMedia?.('(min-width: 701px) and (hover: hover) and (pointer: fine)').matches)input.focus({preventScroll:true});
  const answered=playing&&correctEntries(claim).some(entry=>entry.uid===user.uid),drawer=playing&&room.drawer===user.uid;
- input.placeholder=waiting?(claim?.ended?'結果発表を待ってね':'スタートを待ってね'):playing&&!claim?.ended&&!drawer?(answered?'正解済み・メッセージを入力':'答えはひらがなで入力'):'メッセージを入力';
+ input.placeholder=waiting?(claim?.ended?(room.language==='en'?'Wait for the reveal':'結果発表を待ってね'):(room.language==='en'?'Waiting for the start':'スタートを待ってね')):playing&&!claim?.ended&&!drawer?(answered?(room.language==='en'?'Guessed — chat here':'正解済み・メッセージを入力'):(room.language==='en'?'Type your guess in English':'答えはひらがなで入力')):(room.language==='en'?'Type a message':'メッセージを入力');
  setText('chat-context',waiting?'まもなく再開':playing&&!claim?.ended?(drawer?'お題は送れません':answered?'正解済み・会話OK':'答えはひらがなで'):'メッセージを送れます');
 }
 // Typing anywhere on the play screen starts a chat message, without stealing
@@ -650,14 +663,15 @@ $('chat-form').onsubmit=e=>{e.preventDefault();if(chatSending)return;const sendT
   try{await ensureChatGuard(roomCode,gameId,matchId,turn,uid,currentDb);}
   catch(e){if(e.code==='PERMISSION_DENIED'||e.message?.toLowerCase().includes('permission_denied'))throw Error('安全なチャットに必要なFirebaseルールを確認できません。');throw e;}
   if(db!==currentDb||user?.uid!==uid||code!==roomCode||room?.gameId!==gameId||room?.matchId!==matchId||room.phase!=='playing'||room.turn!==turn||claims[turn]?.ended||turnExpired())throw Error('ターンが切り替わりました。もう一度送ってね。');
-  const normalized=text.normalize('NFKC');
+  const normalized=text.normalize('NFKC'),guess=room.language==='en'?normalized.toLowerCase().replace(/\s+/g,''):normalized;
   if(room.drawer===user.uid){
    const key=`${roomCode}:${gameId}:${room?.matchId}:${turn}`;
    if(wordKey!==key||!drawerWord)throw Error('お題を確認中です。少し待ってね。');
-   if(normalized===drawerWord)throw Error('描く人はお題をチャットに送れません。');
-  }else if(/^[\u3041-\u3096ー]+$/.test(normalized)){
-   if(!soloMode){await sendFastGuess({roomCode,gameId,matchId,turn,text:normalized,message:{...message,text:normalized,turn},currentDb,uid});if(db===currentDb&&code===roomCode&&room?.gameId===gameId&&chatTurnKey===draftTurnKey&&input.value.trim()===text)input.value='';return;}
-   const result=await call('submitAnswer',{code:roomCode,answer:normalized});
+   if(guess===drawerWord.toLowerCase())throw Error('描く人はお題をチャットに送れません。');
+  }else if(room.language==='en'?/^[a-z\s]+$/i.test(normalized):/^[\u3041-\u3096ー]+$/.test(normalized)){
+   const answer=room.language==='en'?normalized.toLowerCase().replace(/\s+/g,''):normalized;
+   if(!soloMode){await sendFastGuess({roomCode,gameId,matchId,turn,text:answer,message:{...message,text:answer,turn},currentDb,uid});if(db===currentDb&&code===roomCode&&room?.gameId===gameId&&chatTurnKey===draftTurnKey&&input.value.trim()===text)input.value='';return;}
+   const result=await call('submitAnswer',{code:roomCode,answer});
    if(result.verified){if(!result.correct)throw Error('ターンが終了しました。');message={...message,text:'●●●',kind:'correct',turn};toast('正解！発表まで答えは伏字になります。');}
    else if(result.ended)throw Error('ターンが終了しました。');
   }
@@ -669,8 +683,8 @@ $('chat-form').onsubmit=e=>{e.preventDefault();if(chatSending)return;const sendT
  if(db===currentDb&&code===roomCode&&room?.gameId===gameId&&chatTurnKey===draftTurnKey&&input.value.trim()===text)input.value='';$('chat-messages').scrollTop=$('chat-messages').scrollHeight;
 }).finally(()=>{if(chatSending===sendToken)chatSending=false;updateChatControls();});};
 function renderTiles(length,word,hint){
- const tiles=$('word-tiles'),chars=word?Array.from(word):hintCharacters(length,hint);
- const label=word?`お題 ${word}`:`お題 ${length}文字${hint?'、ヒント '+chars.map(c=>c||'空欄').join('、'):''}`;
+ const tiles=$('word-tiles'),chars=word?Array.from(room?.language==='en'?word.replace(/\s+/g,''):word):hintCharacters(length,hint);
+ const label=word?(interfaceLanguage()==='en'?`Prompt: ${word}`:`お題 ${word}`):(interfaceLanguage()==='en'?`Prompt: ${length} letters${hint?', hint '+chars.map(c=>c||'blank').join(', '):''}`:`お題 ${length}文字${hint?'、ヒント '+chars.map(c=>c||'空欄').join('、'):''}`);
  if(tiles.getAttribute('aria-label')===label&&tiles.childElementCount===length)return;
  tiles.setAttribute('aria-label',label);
  tiles.replaceChildren(...Array.from({length},(_,i)=>{const char=chars[i]||'',tile=document.createElement('span');tile.className='word-tile'+(!char?' empty':!word?' hint':'');tile.textContent=char||'？';tile.setAttribute('aria-hidden','true');return tile;}));
@@ -725,13 +739,13 @@ function render(){
   if(chatTurnKey!==key){chatTurnKey=key;$('chat-input').value='';chatSending=false;}
  }
  const host=room.host===user.uid, lobby=room.phase==='lobby'||(room.phase==='starting'&&room.startOrigin!=='round'), finished=room.phase==='finished', between=room.phase==='roundEnd'||(room.phase==='starting'&&room.startOrigin==='round'), claim=claims[room.turn], ended=room.phase==='playing'&&!!claim?.ended, revealed=ended&&resultReady(claim,Date.now()+serverOffset), playing=room.phase==='playing'&&!ended, drawer=room.drawer===user.uid, entries=correctEntries(claim);
- const passed=ended&&claim.ended.reason==='pass',skipped=ended&&claim.ended.reason==='skip',now=Date.now()+serverOffset,scene=ended&&!passed&&!skipped?resultScene(claim,now):null,sceneKey=`${code}:${room.gameId}:${room.matchId}:${room.turn}`;presentationKey=ended&&!passed&&!skipped?`${sceneKey}:${scene}`:'';const wordVisible=!lobby&&!finished&&!between&&!passed&&Number.isInteger(room.lengths?.[room.turn]);show('word-count',wordVisible);if(wordVisible)$('word-count').textContent=`${room.lengths[room.turn]}文字`;const currentHintKey=`${code}:${room.gameId}:${room.matchId}:${room.turn}`;show('hint-state',playing&&!drawer&&hintKey===currentHintKey);if(hintNoticeKey!==currentHintKey||!playing||drawer)show('hint-notice',false);const showEnd=ended&&!skipped&&(passed||scene==='end');show('round-end',showEnd);$('round-end').classList.toggle('is-pass',passed);$('round-end-title').textContent=passed?'パス！':'終了！';$('round-end-label').textContent=passed?'NEW TOPIC':'ROUND END';$('round-end-message').textContent=passed?'お題をチェンジ！':({full:'正解枠がすべて埋まりました！',time:'時間切れ！',skip:'出題者が離席しました',whistle:'GMがターンを終了しました'})[claim?.ended?.reason]||'おえかきストップ！';
+ const passed=ended&&claim.ended.reason==='pass',skipped=ended&&claim.ended.reason==='skip',now=Date.now()+serverOffset,scene=ended&&!passed&&!skipped?resultScene(claim,now):null,sceneKey=`${code}:${room.gameId}:${room.matchId}:${room.turn}`;presentationKey=ended&&!passed&&!skipped?`${sceneKey}:${scene}`:'';const wordVisible=!lobby&&!finished&&!between&&!passed&&Number.isInteger(room.lengths?.[room.turn]);show('word-count',wordVisible);if(wordVisible)$('word-count').textContent=interfaceLanguage()==='en'?`${room.lengths[room.turn]} letters`:`${room.lengths[room.turn]}文字`;const currentHintKey=`${code}:${room.gameId}:${room.matchId}:${room.turn}`;show('hint-state',playing&&!drawer&&hintKey===currentHintKey);if(hintNoticeKey!==currentHintKey||!playing||drawer)show('hint-notice',false);const showEnd=ended&&!skipped&&(passed||scene==='end');show('round-end',showEnd);$('round-end').classList.toggle('is-pass',passed);$('round-end-title').textContent=passed?'パス！':'終了！';$('round-end-label').textContent=passed?'NEW TOPIC':'ROUND END';$('round-end-message').textContent=passed?'お題をチェンジ！':({full:'正解枠がすべて埋まりました！',time:'時間切れ！',skip:'出題者が離席しました',whistle:'GMがターンを終了しました'})[claim?.ended?.reason]||'おえかきストップ！';
  if(showEnd&&!passed&&(room.maxCorrect||0)>1&&entries.length){const reason=claim.ended.reason==='full'?'':`${$('round-end-message').textContent} `;$('round-end-message').textContent=`${reason}${entries.map(entry=>`${room.players?.[entry.uid]?.name||'だれか'}さん`).join('、')} 正解！`;}
  if(showEnd&&endSceneKey!==sceneKey){endSceneKey=sceneKey;$('round-end').style.setProperty('--scene-offset',`${-Math.max(0,now-claim.ended.at)}ms`);}if(!showEnd)endSceneKey='';
  const showAnswer=ended&&!passed&&!skipped&&scene==='answer';show('answer-scene',showAnswer);
  if(showAnswer){if(answerSceneKey!==sceneKey){answerSceneKey=sceneKey;$('answer-scene').style.setProperty('--scene-offset',`${-Math.max(0,now-claim.ended.at-END_SCENE_MS)}ms`);if(now-claim.ended.at-END_SCENE_MS<800&&claim.ended.reason!=='time')playSound('hint');}$('answer-scene-word').textContent=timeoutWordKey===sceneKey&&timeoutWord?timeoutWord:'確認中…';}else answerSceneKey='';
  const showFinal=finalSceneVisible(room,now);show('final-scene',showFinal);if(showFinal&&finalSceneKey!==`${sceneKey}:${room.finishedAt}`){finalSceneKey=`${sceneKey}:${room.finishedAt}`;$('final-scene').style.setProperty('--scene-offset',`${-Math.max(0,now-room.finishedAt)}ms`);}if(!showFinal)finalSceneKey='';document.body.classList.toggle('screen-lobby',lobby);document.body.classList.toggle('screen-game',!lobby);document.body.classList.toggle('is-drawing-turn',playing&&drawer);$('game').classList.toggle('is-ended',ended);$('game').classList.toggle('is-revealed',revealed);setMusicScene(lobby||finished?'room':'play');
- show('lobby',lobby);show('game',!lobby);show('players-panel',lobby);show('start',host&&room.phase==='lobby');show('settings-open',host&&room.phase==='lobby');$('settings-label').textContent=host?'⚙️ ルールをカスタマイズ':'⚙️ ルールはホストが設定します';show('start-hint',lobby&&(!host||room.phase==='starting'));$('start-hint').textContent=room.phase==='starting'?'ゲームを準備しています…':'ホストがゲームを開始するまで待ってね';$('time-limit').disabled=!host;updateHintSetting();updateGameSounds();
+ show('lobby',lobby);show('game',!lobby);show('players-panel',lobby);show('start',host&&room.phase==='lobby');show('settings-open',host&&room.phase==='lobby');$('settings-label').textContent=host?'⚙️ ルールをカスタマイズ':'⚙️ ルールはホストが設定します';$('room-language').value=room.language||preferredLanguage();$('room-language').disabled=!host||room.phase!=='lobby';show('start-hint',lobby&&(!host||room.phase==='starting'));$('start-hint').textContent=room.phase==='starting'?'ゲームを準備しています…':'ホストがゲームを開始するまで待ってね';$('time-limit').disabled=!host;updateHintSetting();updateGameSounds();
  $('room-title').textContent=lobby?'みんなの部屋':finished?'ゲーム終了！':'おえかきバトル！';
  $('room-subtitle').textContent=soloMode?(soloAI?'AIと1対1で対戦':'ひとりでCPUと対戦'):PUBLIC_ROOMS[code]?PUBLIC_ROOMS[code]:lobby?'友だちを招待しよう！':`合言葉 ${code}`;
  const scores=lobby?null:scoresForRoom(room,claims,Date.now()+serverOffset),finalRanks=finished?ranking(room,scores):[];
@@ -747,12 +761,12 @@ function render(){
  show('tools',playing&&drawer);show('gm-open',host&&!lobby&&!between);show('whistle',playing&&host);$('pass-topic').disabled=!playing||!drawer||entries.length>0||turnExpired()||!drawerWord;show('result',!playing&&!skipped&&!between);show('next',false);
  renderAnswerSlots(sceneKey,entries.length,room.maxCorrect||0);
  const viewing=playing&&!drawer,answered=entries.some(entry=>entry.uid===user.uid),guide=finished||(ended&&!skipped)||viewing;
- show('compact-role',playing);$('compact-role').classList.toggle('is-drawing',playing&&drawer);$('compact-role').classList.toggle('is-answered',viewing&&answered);setText('compact-role',drawer?'✎ あなたが描く':answered?'✓ 正解済み':'💡 答える番');show('turn-role',playing);$('turn-role').classList.toggle('is-drawing',playing&&drawer);$('turn-role').classList.toggle('is-answering',viewing);$('turn-role').classList.toggle('is-answered',viewing&&answered);$('game-stage').classList.toggle('is-my-turn',playing&&drawer);$('game-stage').classList.toggle('is-between-rounds',between);setText('turn-role-icon',drawer?'✎':answered?'✓':'💡');setText('turn-role-title',drawer?'あなたが描く番！':answered?'正解！待機中':'あなたは答える番');setText('turn-role-detail',drawer?'お題を絵で伝えよう':answered?'みんなの回答を待とう':'絵を見てひらがなで答えよう');
+ show('compact-role',playing);$('compact-role').classList.toggle('is-drawing',playing&&drawer);$('compact-role').classList.toggle('is-answered',viewing&&answered);setText('compact-role',drawer?'✎ あなたが描く':answered?'✓ 正解済み':'💡 答える番');show('turn-role',playing);$('turn-role').classList.toggle('is-drawing',playing&&drawer);$('turn-role').classList.toggle('is-answering',viewing);$('turn-role').classList.toggle('is-answered',viewing&&answered);$('game-stage').classList.toggle('is-my-turn',playing&&drawer);$('game-stage').classList.toggle('is-between-rounds',between);setText('turn-role-icon',drawer?'✎':answered?'✓':'💡');setText('turn-role-title',drawer?'あなたが描く番！':answered?'正解！待機中':'あなたは答える番');setText('turn-role-detail',drawer?'お題を絵で伝えよう':answered?'みんなの回答を待とう':room.language==='en'?'Look at the drawing and guess in English':'絵を見てひらがなで答えよう');
  show('turn-guide',guide);
  $('turn-guide').classList.toggle('is-finished',finished);$('turn-guide').classList.toggle('is-answered',viewing&&answered);
  $('guide-kicker').textContent=finished?'NEXT STEP':ended?'ROUND RESULT':'YOUR ROLE';
  $('guide-title').textContent=finished?'次はどうする？':ended?'答えを確認しよう':answered?'正解！':'絵を見て答えよう';
- $('guide-description').textContent=finished?'最終ランキングを確認しよう':ended?'答えを確認しよう！':answered?'ほかの人の回答を待とう。':'わかったら、チャットにひらがなで答えてね。';
+ $('guide-description').textContent=finished?'最終ランキングを確認しよう':ended?'答えを確認しよう！':answered?'ほかの人の回答を待とう。':room.language==='en'?'When you know it, type your guess in English in the chat.':'わかったら、チャットにひらがなで答えてね。';
  $('guide-note').textContent=finished?(host?'ロビー：ルールを変更して再開':'そのまま待ってね'):ended?'まもなく次のターンへ進みます':answered?'メッセージで会話もできます':'正解は発表まで伏字になります';
 
  canvas.setAttribute('aria-label',drawer&&playing?'お絵かきキャンバス：あなたが描く番です':'お絵かきキャンバス：描かれた絵');setText('canvas-placeholder',drawer&&playing?'ここに絵を描こう！ ✎':'ここに絵が描かれるよ ✎');
@@ -931,10 +945,10 @@ function maybeAdvancePass(){
   const word=(await get(ref(db,`passCandidates/${roomCode}/${gameId}/${turn}`))).val();
   if(typeof word!=='string')throw Error('新しいお題を準備できませんでした。');
   await set(ref(db,`secrets/${roomCode}/${gameId}/${next}`),word);
-  if(room?.hintSeconds)await set(ref(db,`hints/${roomCode}/${gameId}/${next}`),createHint(word,shuffle));
+  if(room?.hintSeconds)await set(ref(db,`hints/${roomCode}/${gameId}/${next}`),createHint(word,shuffle,room?.language||'ja'));
   await transaction(`rooms/${roomCode}`,current=>{
     if(!current||current.host!==user.uid||current.phase!=='playing'||current.gameId!==gameId||current.turn!==turn||current.nextTurnIndex!==next)return;
-    current.lengths[next]=Array.from(word).length;current.turn=next;current.nextTurnIndex=next+1;current.turnIds={...(current.turnIds||{}),[current.scheduleIndex??turn]:next};return current;
+    current.lengths[next]=topicLength(word,room?.language||'ja');current.turn=next;current.nextTurnIndex=next+1;current.turnIds={...(current.turnIds||{}),[current.scheduleIndex??turn]:next};return current;
   });
  })().catch(e=>{console.error('パス後のお題を再試行します',e);}).finally(()=>{if(passAdvancePending===key)passAdvancePending='';passRetryAt=Date.now()+1000;});
 }
@@ -957,6 +971,7 @@ async function recordBotCorrect(bot,key,roomCode,gameId,turn,start,duration,limi
   if(correctEntries(current).length===limit)current.ended={reason:'full',at:serverTimestamp()};return current;
  });
  if(!result.committed||!soloMode||db!==currentDb||botTurnKey!==key)return;
+ claims[turn]=result.snapshot.val()||claims[turn]||{};render();
  await set(push(ref(currentDb,`chats/${roomCode}/${gameId}`)),{uid:bot.uid,name:room.players[bot.uid]?.name||'CPU',text:'●●●',kind:'correct',turn,at:serverTimestamp()});
 }
 async function aiGuess(bot,key,roomCode,gameId,turn,start,duration,limit,currentDb){
@@ -998,7 +1013,7 @@ function maybeRunSoloBots(){
  if(now<start)return;
  const elapsed=now-start;
  if(CPU_IDS.includes(room.drawer)){
-  const drawing=soloAI?aiDraw?.drawing:soloDrawings[botWord];
+  const drawing=soloAI?aiDraw?.drawing:(soloDrawings[botWord]||soloDrawings[englishSoloAliases[botWord]]);
   if(drawing&&!botWriting&&botDrawn<drawing.length){
    const step=Math.min(600,Math.max(180,(room.timeLimit||40)*650/drawing.length));
    if(elapsed>=botDrawn*step){const stroke=drawing[botDrawn++];botWriting=true;const target=ref(db,`drawings/${roomCode}/${gameId}/${turn}`);set(push(target),{color:stroke.color,width:stroke.width,points:JSON.stringify(stroke.points),t:serverTimestamp()}).catch(console.error).finally(()=>{if(botTurnKey===key)botWriting=false;});}
