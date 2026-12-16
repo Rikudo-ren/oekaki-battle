@@ -4,6 +4,7 @@ const {test}=require('node:test');
 const fs=require('fs'),assert=require('assert/strict');
 const exportsByModule={'firebase/app':['initializeApp'],'firebase/auth':['getAuth','signInAnonymously'],'firebase/database':['getDatabase','ref','onValue','push','set','get','runTransaction','query','limitToLast','serverTimestamp','update','onDisconnect']};
 const wait=(ms=70)=>new Promise(r=>setTimeout(r,ms));
+const waitFor=async(predicate,timeout=3000)=>{const deadline=Date.now()+timeout;while(!predicate()){if(Date.now()>=deadline)throw new Error('Timed out waiting for UI state');await wait(25);}};
 test('部屋の退出・切断・離席と空き部屋整理', async()=>{
 const built=await esbuild.build({entryPoints:['src/app.js'],bundle:true,write:false,format:'iife',plugins:[{name:'fake-firebase',setup(build){build.onResolve({filter:/^firebase\//},a=>({path:a.path,namespace:'fake'}));build.onLoad({filter:/.*/,namespace:'fake'},a=>({contents:exportsByModule[a.path].map(n=>`export const ${n}=(...a)=>globalThis.__firebaseMocks.${n}(...a);`).join('\n'),loader:'js'}));}}]});
 const html=fs.readFileSync('public/index.html','utf8').replace(/<script[^>]*><\/script>/g,'');
@@ -119,7 +120,7 @@ async function roomWithTwo(){const host=makeClient('host'),guest=makeClient('gue
  for(let i=0;i<4;i++){
   elapsed+=i===2?20000:4000;await wait(350);
   if(i===2){assert.match(c.d.querySelector('#turn-role-title').textContent,/あなたが描く番/);assert.equal(c.d.querySelector('#game-stage').classList.contains('is-my-turn'),true);assert.match(c.d.querySelector('.game-player.is-drawer').textContent,/ひとり/);assert.match(c.d.querySelector('#answer-slots').textContent,/正解 \d+ \/ 3人/);}
-  c.d.querySelector('#gm-open').click();assert.equal(c.d.querySelector('#gm-dialog').hasAttribute('open'),true);c.d.querySelector('#whistle').click();await wait(250);assert.equal(c.d.querySelector('#gm-dialog').hasAttribute('open'),false);elapsed+=13500;await wait(500);
+  c.d.querySelector('#gm-open').click();assert.equal(c.d.querySelector('#gm-dialog').hasAttribute('open'),true);c.d.querySelector('#whistle').click();await waitFor(()=>!c.d.querySelector('#gm-dialog').hasAttribute('open'));assert.equal(c.d.querySelector('#gm-dialog').hasAttribute('open'),false);elapsed+=13500;await wait(500);
  }
  assert.equal(c.d.querySelector('#round-choice').classList.contains('hidden'),false);c.d.querySelector('#round-finish').click();await wait(200);
  assert.match(c.d.querySelector('#prompt').textContent,/おつかれ/);assert.match(c.d.querySelector('#result').textContent,/ポイント/);assert.equal(c.d.querySelector('#game-players').dataset.heading,'最終順位');assert.match(c.d.querySelector('#guide-title').textContent,/次はどうする/);assert.match(c.d.querySelector('#guide-description').textContent,/最終ランキング/);assert.match(c.d.querySelector('.game-player-name').textContent,/位/);assert.equal(c.d.querySelector('#final-scene').classList.contains('hidden'),false);assert.match(c.d.querySelector('#final-winners').textContent,/ひとり|CPU/);elapsed+=5000;await wait(350);assert.equal(c.d.querySelector('#final-scene').classList.contains('hidden'),true);
