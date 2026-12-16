@@ -287,6 +287,8 @@ const en = {
   "次の周を準備しています…": "Preparing the next round…",
   "制限時間なしは一律点です。": "Points are fixed when there is no time limit.",
   "Default / デフォルト言語": "Default language",
+  "言語 / Language": "Language",
+  "言語": "Language",
   "日本語": "Japanese",
   "モデルID": "Model ID",
   "スタート → 時間切れ": "Start → Time up",
