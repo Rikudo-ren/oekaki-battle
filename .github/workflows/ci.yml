@@ -15,27 +15,5 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - name: Run npm test
-        shell: bash
-        run: |
-          set +e
-          npm test > /tmp/npm-test.log 2>&1
-          status=$?
-          cat /tmp/npm-test.log
-          if [ "$status" -ne 0 ]; then
-            python3 - <<'PY'
-          from pathlib import Path
-          lines = Path('/tmp/npm-test.log').read_text().splitlines()
-          progress = Path('/tmp/oekaki-room-ui-progress.log')
-          if progress.exists() and progress.read_text().splitlines():
-              print(f'::error title=Room UI last checkpoint::{progress.read_text().splitlines()[-1]}')
-          failed = next((i for i, line in enumerate(lines) if line.startswith('not ok ')), None)
-          if failed is not None:
-              details = [lines[failed]]
-              details.extend(line.strip() for line in lines[failed + 1:failed + 12] if line.strip())
-              message = ' | '.join(details).replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
-              print(f'::error title=Node test failure::{message}')
-          PY
-          fi
-          exit "$status"
+      - run: npm test
       - run: npm run build
