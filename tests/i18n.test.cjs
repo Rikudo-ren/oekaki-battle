@@ -4,10 +4,16 @@ const fs=require('node:fs');
 const {JSDOM}=require('jsdom');
 
 test('interface text, dynamic messages, and accessibility labels switch both ways',async()=>{
- const dom=new JSDOM('<!doctype html><html lang="ja"><body><h1>描いて、当てて、</h1><button aria-label="消しゴム">消</button><p id="dynamic">開始できませんでした。</p></body></html>');
+ const dom=new JSDOM('<!doctype html><html lang="ja"><head><title>おえかきバトル！</title></head><body><h1>描いて、当てて、</h1><button aria-label="消しゴム">消</button><p id="dynamic">開始できませんでした。</p></body></html>');
  global.document=dom.window.document;global.MutationObserver=dom.window.MutationObserver;
- const {applyLocale}=await import('../src/i18n.mjs?test=locale');
+ const {applyLocale,translateText}=await import('../src/i18n.mjs?test=locale');
+ assert.equal(translateText('田中（あなた）','en'),'田中 (you)');
+ assert.equal(translateText('3人','en'),'3 players');
+ assert.equal(translateText('6秒','en'),'6 sec');
+ assert.equal(translateText('田中さん 正解！','en'),'田中 guessed correctly!');
+ assert.equal(translateText('田中さんがおえかき中！答えはチャットにひらがなで入力してね。','en'),'田中 is drawing! Type your guess in the chat.');
  applyLocale('en');
+ assert.equal(document.title,'Oekaki Battle!');
  assert.equal(document.querySelector('h1').textContent,'Draw, guess, and');
  assert.equal(document.querySelector('button').getAttribute('aria-label'),'Eraser');
  assert.equal(document.querySelector('p').textContent,'Could not start the game.');

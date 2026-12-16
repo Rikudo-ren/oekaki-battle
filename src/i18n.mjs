@@ -479,6 +479,16 @@ const rules = [
  [/^(.+)さんが描くよ。ひらがなで答えよう！$/,'$1 is drawing. Type your guess in the chat!'],
  [/^正解 (\d+) \/ (\d+)人　?$/,'Correct: $1 / $2'],
  [/^答えは「(.+)」！ (.+)$/,'The answer is “$1”! $2'],
+ [/^(.+)（あなた）$/,'$1 (you)'],
+ [/^(.+)（自分）$/,'$1 (you)'],
+ [/^(.+)（離席中）$/,'$1 (away)'],
+ [/^(.+)さん 正解！$/,'$1 guessed correctly!'],
+ [/^(.+)さん$/,'$1'],
+ [/^(.+)人$/,'$1 players'],
+ [/^(.+)秒$/,'$1 sec'],
+ [/^(.+)点$/,'$1 points'],
+ [/^(.+)位　(.+)$/,'#$1 $2'],
+ [/^(.+)ポイント！$/,'$1 points!'],
 ];
 export function translateText(text, language='ja') {
   if(language!=='en'||typeof text!=='string')return text;
@@ -519,6 +529,7 @@ function walk(root,language){
 export function applyLocale(language='ja') {
   currentLanguage=language;
   walk(document.body,language);
+  document.title=translateText('おえかきバトル！',language);
   document.documentElement.lang=language;
   if(language==='ja'&&observer){observer.disconnect();observer=null;return;}
   if(!observer&&typeof MutationObserver!=='undefined'){

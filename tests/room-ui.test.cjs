@@ -39,6 +39,15 @@ async function roomWithTwo(){const host=makeClient('host'),guest=makeClient('gue
  const returning=makeClient('returning',undefined,'Saved name');for(const id of ['quick-name','create-name','join-name'])assert.equal(returning.d.querySelector(`#${id}`).value,'Saved name');returning.dom.window.close();
  const anonymous=makeClient('anonymous');anonymous.d.querySelector('#create').click();await wait();assert.equal(getPath('rooms/'+Object.keys(data.rooms)[0]+'/players/anonymous/name'),'Unknown');anonymous.dom.window.close();data={};subs=[];
 }
+// Dynamic player labels and built-in CPU names follow the selected UI locale.
+{
+ const c=makeClient('locale');const language=c.d.querySelector('#default-language');language.value='en';language.dispatchEvent(new c.w.Event('change'));c.d.querySelector('#quick-name').value='Player';c.d.querySelector('#solo-start').click();await wait(150);
+ assert.match(c.d.querySelector('#players').textContent,/CPU 1/);assert.match(c.d.querySelector('#players').textContent,/CPU 2/);assert.match(c.d.querySelector('#players').textContent,/\(you\)/);assert.doesNotMatch(c.d.querySelector('#players').textContent,/もも|あなた/);
+ c.d.querySelector('#start').click();await wait(3600);for(const selector of ['#turn-role-title','#turn-role-detail','#guide-title','#guide-description','#guide-note','#game-hint','#prompt','#chat-input','.chat-note']){const node=c.d.querySelector(selector);assert.doesNotMatch(`${node.textContent||''} ${node.getAttribute('placeholder')||''}`,/[ぁ-んァ-ヶ一-龠]/,`${selector} should stay fully English`);}
+ await wait(100);const roomJapanese=[...c.d.querySelector('#room').querySelectorAll('*')].flatMap(el=>[...el.childNodes].filter(n=>n.nodeType===3&&/[ぁ-んァ-ヶ一-龠]/.test(n.nodeValue)).map(n=>n.nodeValue.trim()).filter(Boolean));assert.deepEqual(roomJapanese,[],'all generated room/game text should be English');const roomJapaneseAttributes=[...c.d.querySelector('#room').querySelectorAll('[placeholder],[title],[aria-label]')].flatMap(el=>['placeholder','title','aria-label'].map(attr=>el.getAttribute(attr)||'').filter(value=>/[ぁ-んァ-ヶ一-龠]/.test(value)));assert.deepEqual(roomJapaneseAttributes,[],'all generated room/game accessible labels should be English');
+ language.value='ja';language.dispatchEvent(new c.w.Event('change'));await wait(30);assert.match(c.d.querySelector('#players').textContent,/もも CPU/);assert.match(c.d.querySelector('#players').textContent,/（あなた）/);
+ c.d.querySelector('#leave').click();await wait();c.dom.window.close();data={};subs=[];
+}
 // Public room entrances are shared, reusable after everyone leaves, and let
 // a newcomer join the finished room without revealing private rooms.
 {
