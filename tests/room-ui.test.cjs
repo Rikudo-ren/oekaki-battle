@@ -49,6 +49,22 @@ async function roomWithTwo(){const host=makeClient('host'),guest=makeClient('gue
  language.value='ja';language.dispatchEvent(new c.w.Event('change'));await wait(30);assert.match(c.d.querySelector('#players').textContent,/もも CPU/);assert.match(c.d.querySelector('#players').textContent,/（あなた）/);
  c.d.querySelector('#leave').click();await wait();c.dom.window.close();data={};subs=[];
 }
+// An English topic remains English in a solo CPU turn, answer validation,
+// reveal, and letter counts even while the player's UI language is Japanese.
+{
+ const c=makeClient('solo-english');Object.defineProperty(c.w.crypto,'getRandomValues',{value:a=>{a.fill(0);return a;}});
+ c.d.querySelector('#quick-name').value='ひとり';c.d.querySelector('#solo-start').click();await wait(150);
+ c.d.querySelector('#room-language').value='en';c.d.querySelector('#room-language').dispatchEvent(new c.w.Event('change'));await wait(100);
+ assert.equal(c.d.querySelector('#default-language').value,'ja');assert.equal(c.d.querySelector('#room-language').value,'en');
+ c.d.querySelector('#start').click();await wait(250);
+ assert.match(c.d.querySelector('.game-player.is-drawer').textContent,/CPU/);assert.equal(c.d.querySelector('#word-count').textContent,'英語 3文字');
+ await wait(3500);assert.match(c.d.querySelector('#chat-input').placeholder,/英語/);await sendChat(c,'dog');
+ assert.match(c.d.querySelector('#toast').textContent,/正解/);assert.match(c.d.querySelector('.game-player.has-answered').textContent,/ひとり/);
+ c.d.querySelector('#gm-open').click();c.d.querySelector('#whistle').click();await wait(100);
+ await waitFor(()=>c.d.querySelector('#answer-scene-word').textContent==='dog',3500);
+ assert.ok(c.d.querySelector('#result').textContent.includes('答えは「dog」'));await waitFor(()=>c.d.querySelector('#chat-messages').textContent.includes('正解！ dog'));
+ c.d.querySelector('#leave').click();await wait(100);c.dom.window.close();data={};subs=[];
+}
 // Public room entrances are shared, reusable after everyone leaves, and let
 // a newcomer join the finished room without revealing private rooms.
 {
